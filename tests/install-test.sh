@@ -1,7 +1,7 @@
 #!/bin/bash
 # End-to-end check of install, update notice, and update with macOS's bash 3.2.
 # Releases v1.0.0 and v1.1.0 from a copy of this repo into a throwaway origin,
-# with a temporary HOME and stubbed claude and codex CLIs.
+# with a temporary HOME and a stubbed claude CLI.
 # Usage: tests/install-test.sh
 
 set -euo pipefail
@@ -18,42 +18,22 @@ git config --global user.email test@example.com
 git config --global init.defaultBranch main
 mkdir -p "$HOME/.claude" "$WORK_DIR/bin"
 
-cat >"$WORK_DIR/bin/codex" <<'EOF'
-#!/bin/bash
-# Stub: "mcp get" fails until "mcp add" records the server; plugins and
-# marketplaces are line lists. Ids containing "broken" fail to install.
-set -e
-plugins="$HOME/.stub-codex-plugins" markets="$HOME/.stub-codex-markets"
-touch "$plugins" "$markets"
-drop() { grep -vxF "$2" "$1" >"$1.tmp" || true; mv "$1.tmp" "$1"; }
-case "$1 $2 $3" in
-  "login status ") [[ ! -f "$HOME/.stub-codex-logged-out" ]] ;;
-  "plugin list --json") [[ ! -f "$HOME/.stub-codex-list-fails" ]] || { echo "network error" >&2; exit 1; }
-    jq -R '{pluginId: .}' "$plugins" | jq -s '{installed: .}' ;;
-  "mcp get "*) [[ -f "$HOME/.stub-codex-mcp" ]] ;;
-  "mcp add "*) touch "$HOME/.stub-codex-mcp" ;;
-  "plugin marketplace list") jq -R '{name: .}' "$markets" | jq -s '{marketplaces: .}' ;;
-  "plugin marketplace add") printf '%s\n' "${4#*/}" >>"$markets" ;;
-  "plugin marketplace remove") drop "$markets" "$4" ;;
-  "plugin add "*) [[ "$3" != *broken* ]] || { echo "install failed: $3" >&2; exit 1; }; printf '%s\n' "$3" >>"$plugins" ;;
-  "plugin remove "*) drop "$plugins" "$3" ;;
-  *) echo "unexpected: $*" >&2; exit 1 ;;
-esac
-EOF
-
 cat >"$WORK_DIR/bin/claude" <<'EOF'
 #!/bin/bash
-# Stub: keeps installed plugins and marketplaces as line lists.
+# Stub: keeps installed plugins and marketplaces as line lists. Ids containing
+# "broken" fail to install; ~/.stub-list-fails makes the plugin list fail.
 set -e
 plugins="$HOME/.stub-plugins" markets="$HOME/.stub-markets"
 touch "$plugins" "$markets"
 drop() { grep -vxF "$2" "$1" >"$1.tmp" || true; mv "$1.tmp" "$1"; }
 case "$1 $2 $3" in
-  "plugin list --json") jq -R '{id: .}' "$plugins" | jq -s . ;;
+  "plugin list --json") [[ ! -f "$HOME/.stub-list-fails" ]] || { echo "network error" >&2; exit 1; }
+    jq -R '{id: .}' "$plugins" | jq -s . ;;
   "plugin marketplace list") jq -R '{name: .}' "$markets" | jq -s . ;;
   "plugin marketplace add") printf '%s\n' "${4#*/}" >>"$markets" ;;
   "plugin marketplace remove") drop "$markets" "$4" ;;
-  "plugin install "*) printf '%s\n' "${@: -1}" >>"$plugins" ;;
+  "plugin install "*) [[ "${@: -1}" != *broken* ]] || { echo "install failed: ${@: -1}" >&2; exit 1; }
+    printf '%s\n' "${@: -1}" >>"$plugins" ;;
   "plugin uninstall "*) drop "$plugins" "${@: -1}" ;;
   *) echo "unexpected: $*" >&2; exit 1 ;;
 esac
@@ -67,7 +47,7 @@ case "$1 $2" in
   *) echo "unexpected: $*" >&2; exit 1 ;;
 esac
 EOF
-chmod +x "$WORK_DIR/bin/codex" "$WORK_DIR/bin/claude" "$WORK_DIR/bin/gh"
+chmod +x "$WORK_DIR/bin/claude" "$WORK_DIR/bin/gh"
 export PATH="$WORK_DIR/bin:$PATH"
 
 fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
@@ -100,35 +80,36 @@ SETTINGS="$HOME/.claude/settings.json"
 
 # Local settings and an existing skill directory that must survive.
 printf '{"theme":"light","permissions":{"deny":["Bash(rm -rf /)"]}}\n' >"$SETTINGS"
-mkdir -p "$HOME/.agents/skills/swiftui-pro"
+mkdir -p "$HOME/.claude/skills/swiftui-pro"
+# Links an older release made for Codex: removed. A link that is not menvctl's: kept.
+mkdir -p "$HOME/.agents/skills" "$HOME/.codex" "$WORK_DIR/elsewhere"
+ln -s "$REPO/skills/swiftui-pro" "$HOME/.agents/skills/swiftui-pro"
+ln -s "$WORK_DIR/elsewhere" "$HOME/.agents/skills/not-ours"
+ln -s "$REPO/codex/AGENTS.md" "$HOME/.codex/AGENTS.md"
+mkdir -p "$HOME/.agents/skills/own-dir"
 
 # --- v1.0.0 install ---
 step "Simulated v1.0.0: first install"
 /bin/bash "$INSTALL" --yes >"$WORK_DIR/install.log"
 
+skills_dir="$HOME/.claude/skills"
 for skill_dir in "$REPO"/skills/*/; do
   skill_name="$(basename "$skill_dir")"
-  for agent in codex claude; do
-    if [[ "$agent" == codex ]]; then skills_dir="$HOME/.agents/skills"; else skills_dir="$HOME/.claude/skills"; fi
-    if jq -e --arg agent "$agent" --arg skill "$skill_name" '.[$agent].skills | index($skill) != null' "$REPO/packages.json" >/dev/null; then
-      [[ "$(readlink "$skills_dir/$skill_name")" == "$REPO/skills/$skill_name" && -d "$skills_dir/$skill_name" ]] ||
-        fail "skill not linked to the repo: $skills_dir/$skill_name"
-    else
-      [[ ! -e "$skills_dir/$skill_name" && ! -L "$skills_dir/$skill_name" ]] ||
-        fail "unassigned skill installed: $skills_dir/$skill_name"
-    fi
-  done
+  if jq -e --arg skill "$skill_name" '.claude.skills | index($skill) != null' "$REPO/packages.json" >/dev/null; then
+    [[ "$(readlink "$skills_dir/$skill_name")" == "$REPO/skills/$skill_name" && -d "$skills_dir/$skill_name" ]] ||
+      fail "skill not linked to the repo: $skills_dir/$skill_name"
+  else
+    [[ ! -e "$skills_dir/$skill_name" && ! -L "$skills_dir/$skill_name" ]] ||
+      fail "unlisted skill installed: $skills_dir/$skill_name"
+  fi
 done
-[[ "$(readlink "$HOME/.codex/AGENTS.md")" == "$REPO/codex/AGENTS.md" ]] || fail "AGENTS.md"
 [[ "$(readlink "$HOME/.claude/CLAUDE.md")" == "$REPO/claude/CLAUDE.md" ]] || fail "CLAUDE.md"
-ls -d "$HOME"/.menvctl-backup/*/.agents/skills/swiftui-pro >/dev/null || fail "existing skill not backed up"
-ls -d "$HOME"/.agents/skills/*backup* >/dev/null 2>&1 && fail "backup left inside skills dir"
-[[ -f "$HOME/.stub-codex-mcp" ]] || fail "MCP not registered"
+ls -d "$HOME"/.menvctl-backup/*/.claude/skills/swiftui-pro >/dev/null || fail "existing skill not backed up"
+ls -d "$HOME"/.claude/skills/*backup* >/dev/null 2>&1 && fail "backup left inside skills dir"
+[[ -L "$HOME/.agents/skills/swiftui-pro" || -L "$HOME/.codex/AGENTS.md" ]] && fail "old Codex links left"
+[[ -L "$HOME/.agents/skills/not-ours" && -d "$HOME/.agents/skills/own-dir" ]] || fail "an entry menvctl did not make was removed"
 grep -qxF "ponytail@ponytail" "$HOME/.stub-plugins" || fail "ponytail not installed"
 grep -qxF "ponytail" "$HOME/.stub-markets" || fail "ponytail marketplace not added"
-for id in $(jq -r '.codex.plugins[].id' "$REPO/packages.json"); do
-  grep -qxF "$id" "$HOME/.stub-codex-plugins" || fail "codex plugin not installed: $id"
-done
 [[ "$(jq -r .theme "$SETTINGS")" == light ]] || fail "local key dropped"
 jq -e '.permissions.deny | index("Bash(rm -rf /)")' "$SETTINGS" >/dev/null || fail "local deny dropped"
 jq -e '.permissions.deny | index("Bash(git push origin main)")' "$SETTINGS" >/dev/null || fail "shared deny missing"
@@ -146,16 +127,32 @@ touch "$HOME/.claude/ponytail-statusline.sh"
 step "Second run changes nothing"
 # A second run changes nothing: settings, links, plugins, and marketplaces stay identical.
 snapshot() {
-  cat "$SETTINGS" "$HOME/.stub-plugins" "$HOME/.stub-markets" "$HOME/.zshrc" \
-    "$HOME/.stub-codex-plugins" "$HOME/.stub-codex-markets"
-  for link in "$HOME"/.agents/skills/* "$HOME"/.claude/skills/* "$HOME/.codex/AGENTS.md" "$HOME/.claude/CLAUDE.md"; do
+  cat "$SETTINGS" "$HOME/.stub-plugins" "$HOME/.stub-markets" "$HOME/.zshrc"
+  for link in "$HOME"/.claude/skills/* "$HOME/.claude/CLAUDE.md"; do
     printf '%s -> %s\n' "$link" "$(readlink "$link")"
   done
 }
 before="$(snapshot)"
+# Entries an older release with Codex support left in the state: dropped.
+jq '.choices.codex = 1 | .plugins.codex = [{"id": "github@openai-curated-remote", "cleanup": []}]' \
+  "$XDG_STATE_HOME/menvctl/state.json" >"$WORK_DIR/legacy-state.json" &&
+  mv "$WORK_DIR/legacy-state.json" "$XDG_STATE_HOME/menvctl/state.json"
 /bin/bash "$MENVCTL" --yes >"$WORK_DIR/again.log"
+[[ "$(state '.choices | has("codex")')" == false && "$(state '.plugins | has("codex")')" == false ]] ||
+  fail "Codex entries kept in the state"
 [[ "$(snapshot)" == "$before" ]] || fail "second run changed state"
 grep -qE '^  [+-] ' "$WORK_DIR/again.log" && fail "second run planned changes"
+
+# ~/.agents/skills that is ~/.claude/skills under another name: its links are
+# Claude's and stay. An AGENTS.md menvctl did not link stays too.
+mv "$HOME/.agents/skills" "$HOME/.agents/skills.real"
+ln -s "$HOME/.claude/skills" "$HOME/.agents/skills"
+printf 'mine\n' >"$HOME/.codex/AGENTS.md"
+/bin/bash "$MENVCTL" --yes >/dev/null
+[[ "$(snapshot)" == "$before" ]] || fail "cleanup removed Claude skills through an aliased ~/.agents/skills"
+grep -qx mine "$HOME/.codex/AGENTS.md" || fail "an AGENTS.md menvctl did not link was removed"
+rm "$HOME/.agents/skills"
+mv "$HOME/.agents/skills.real" "$HOME/.agents/skills"
 
 # Local edits made before the update: one dropped key changed, one parent changed type.
 jq '.env.MENVCTL_TEST_ENV = "local-model" | .menvctlNested = "mine"' "$SETTINGS" >"$SETTINGS.tmp" &&
@@ -163,15 +160,13 @@ jq '.env.MENVCTL_TEST_ENV = "local-model" | .menvctlNested = "mine"' "$SETTINGS"
 
 # --- v1.1.0 ---
 step "Simulated v1.1.0: plugins, skills, and settings change"
-# Claude: ponytail -> superpowers. Codex: drop figma, add a plugin that fails to
-# install, stop linking swiftui-pro (Claude keeps it). Both: delete liquid-glass.
-# Add a skill no agent lists. Drop settings keys.
+# ponytail -> superpowers, add a plugin that fails to install, delete liquid-glass,
+# drop swift-testing-pro from packages.json only, add a skill packages.json does
+# not list, and drop settings keys.
 jq '.claude.plugins = [.claude.plugins[] | select(.id != "ponytail@ponytail")]
-      + [{"id": "superpowers@claude-plugins-official", "repo": "anthropics/claude-plugins-official", "cleanup": []}]
-  | .codex.plugins = [.codex.plugins[] | select(.id != "figma@openai-curated-remote")]
-      + [{"id": "broken@openai-curated-remote", "cleanup": []}]
-  | .codex.skills -= ["swiftui-pro", "liquid-glass"]
-  | .claude.skills -= ["liquid-glass"]' \
+      + [{"id": "superpowers@claude-plugins-official", "repo": "anthropics/claude-plugins-official", "cleanup": []},
+         {"id": "broken@claude-plugins-official", "cleanup": []}]
+  | .claude.skills -= ["liquid-glass", "swift-testing-pro"]' \
   "$SRC/packages.json" >"$SRC/packages.json.tmp" && mv "$SRC/packages.json.tmp" "$SRC/packages.json"
 jq 'del(.env, .menvctlDropped, .menvctlNested)' "$SRC/claude/settings.shared.json" >"$SRC/s.tmp" && mv "$SRC/s.tmp" "$SRC/claude/settings.shared.json"
 rm -rf "$SRC/skills/liquid-glass"
@@ -213,8 +208,9 @@ grep -qxF "claude-plugins-official" "$HOME/.stub-markets" || fail "official mark
 [[ -e "$HOME/.claude/ponytail-modes" || -e "$HOME/.claude/ponytail-statusline.sh" ]] && fail "ponytail files left behind"
 [[ -e "$HOME/.claude/plugins/cache/ponytail" ]] && fail "ponytail plugin cache left behind"
 ls "$HOME"/.menvctl-backup/*/.claude/ponytail-statusline.sh >/dev/null || fail "ponytail files not backed up"
-[[ -e "$HOME/.agents/skills/liquid-glass" || -L "$HOME/.agents/skills/liquid-glass" ]] && fail "dropped codex skill left"
-[[ -L "$HOME/.claude/skills/liquid-glass" ]] && fail "dropped claude skill left"
+[[ -L "$HOME/.claude/skills/liquid-glass" ]] && fail "dropped skill left"
+[[ -L "$HOME/.claude/skills/swift-testing-pro" ]] && fail "skill dropped from packages.json only left linked"
+grep -qF "skills/swift-testing-pro is not listed in packages.json" "$WORK_DIR/update.log" || fail "skill dropped from packages.json not warned"
 jq -e 'has("menvctlDropped")' "$SETTINGS" >/dev/null && fail "dropped settings key left"
 [[ "$(jq -r .env.MENVCTL_TEST_ENV "$SETTINGS")" == local-model ]] || fail "locally edited dropped key removed"
 [[ "$(jq -r .menvctlNested "$SETTINGS")" == mine ]] || fail "locally retyped dropped key removed"
@@ -223,18 +219,13 @@ jq -e '.permissions.deny | index("Bash(rm -rf /)")' "$SETTINGS" >/dev/null || fa
 [[ "$(state .version)" == v1.1.0 ]] || fail "state version after update"
 [[ "$(state '[.plugins.claude[].id] | index("ponytail@ponytail")')" == null ]] || fail "ponytail still in state"
 
-# Per-agent skills: one source, linked only where packages.json lists it.
-[[ -e "$HOME/.agents/skills/swiftui-pro" || -L "$HOME/.agents/skills/swiftui-pro" ]] && fail "codex-dropped skill left in Codex"
-[[ "$(readlink "$HOME/.claude/skills/swiftui-pro")" == "$REPO/skills/swiftui-pro" ]] || fail "claude lost a skill only Codex dropped"
-[[ -L "$HOME/.agents/skills/zz-unlisted" || -L "$HOME/.claude/skills/zz-unlisted" ]] && fail "unlisted skill linked"
-grep -qF "skills/zz-unlisted is not listed for any agent" "$WORK_DIR/update.log" || fail "unlisted skill not warned"
+[[ "$(readlink "$HOME/.claude/skills/swiftui-pro")" == "$REPO/skills/swiftui-pro" ]] || fail "kept skill unlinked"
+[[ -L "$HOME/.claude/skills/zz-unlisted" ]] && fail "unlisted skill linked"
+grep -qF "skills/zz-unlisted is not listed in packages.json" "$WORK_DIR/update.log" || fail "unlisted skill not warned"
 
-# Codex plugins: removed when dropped; a failed install is reported, not fatal, and not recorded.
-grep -qxF "figma@openai-curated-remote" "$HOME/.stub-codex-plugins" && fail "dropped codex plugin not removed"
-grep -qxF "github@openai-curated-remote" "$HOME/.stub-codex-plugins" || fail "kept codex plugin removed"
-grep -qF "Failed to install Codex plugin broken@openai-curated-remote" "$WORK_DIR/update.log" || fail "failed install not reported"
-[[ "$(state '[.plugins.codex[].id] | (index("broken@openai-curated-remote") // index("figma@openai-curated-remote"))')" == null ]] ||
-  fail "failed or dropped codex plugin recorded"
+# A failed install is reported, not fatal, and not recorded.
+grep -qF "Failed to install Claude plugin broken@claude-plugins-official" "$WORK_DIR/update.log" || fail "failed install not reported"
+[[ "$(state '[.plugins.claude[].id] | index("broken@claude-plugins-official")')" == null ]] || fail "failed plugin recorded"
 [[ -z "$(/bin/bash "$MENVCTL" check)" ]] || fail "notice shown after update"
 /bin/bash "$MENVCTL" update --yes | grep -qF "Already up to date" || fail "second update not a no-op"
 
@@ -267,14 +258,13 @@ grep -qF "Skipped invalid plugin id: Documents@../.." "$WORK_DIR/tamper.log" || 
 grep -qF "Skipped cleanup path outside" "$WORK_DIR/tamper.log" || fail "outside cleanup path not rejected"
 grep -qF 'Skipped cleanup path with ".."' "$WORK_DIR/tamper.log" || fail "traversing cleanup path not rejected"
 
-# --- reconfigure: Claude only, first skill excluded, update notice off ---
-step "Reconfigure: Claude only, a skill excluded, notice off"
+# --- reconfigure: first skill excluded, update notice off ---
+step "Reconfigure: a skill excluded, notice off"
 first_skill="$(basename "$(ls -d "$REPO"/skills/*/ | sed -n 1p)")"
 second_skill="$(basename "$(ls -d "$REPO"/skills/*/ | sed -n 2p)")"
-printf 'n\ny\ny\ny\nn\n1\n\nn\ny\n' | /bin/bash "$MENVCTL" --reconfigure >"$WORK_DIR/reconfigure.log"
+printf 'y\ny\ny\nn\n1\n\ny\n' | /bin/bash "$MENVCTL" --reconfigure >"$WORK_DIR/reconfigure.log"
 grep -qF 'menvctl" check' "$HOME/.zshrc" && fail "update notice left in .zshrc after turning it off"
 ls "$HOME"/.menvctl-backup/*/.zshrc >/dev/null || fail ".zshrc not backed up before editing"
-[[ -z "$(find "$HOME/.agents/skills" -type l)" ]] || fail "codex skills kept after disabling Codex"
 [[ -L "$HOME/.claude/skills/$first_skill" ]] && fail "excluded skill still linked"
 [[ "$(readlink "$HOME/.claude/skills/$second_skill")" == "$REPO/skills/$second_skill" ]] || fail "selected skill unlinked"
 [[ "$(state '.choices.excluded_skills[0]')" == "$first_skill" ]] || fail "exclusion not saved"
@@ -282,6 +272,20 @@ ls "$HOME"/.menvctl-backup/*/.zshrc >/dev/null || fail ".zshrc not backed up bef
 [[ -L "$HOME/.claude/skills/$first_skill" ]] && fail "exclusion not kept on later runs"
 [[ "$(readlink "$HOME/.claude/skills/$second_skill")" == "$REPO/skills/$second_skill" &&
   -d "$HOME/.claude/skills/$second_skill" ]] || fail "selected skill lost on later runs"
+
+step "Reconfigure: Claude Code off, then on again"
+printf 'n\ny\ny\nn\n\ny\n' | /bin/bash "$MENVCTL" --reconfigure >"$WORK_DIR/claude-off.log" 2>&1
+[[ -z "$(find "$HOME/.claude/skills" -type l)" ]] || fail "skills kept with Claude Code off"
+grep -qxF "superpowers@claude-plugins-official" "$HOME/.stub-plugins" && fail "plugins kept with Claude Code off"
+[[ "$(state .choices.claude)" == 0 && "$(state '.plugins.claude | length')" == 0 ]] || fail "Claude Code off not recorded"
+/bin/bash "$MENVCTL" </dev/null >"$WORK_DIR/claude-off-again.log" 2>&1
+grep -qF "Using saved choices" "$WORK_DIR/claude-off-again.log" || fail "Claude Code off asked again"
+[[ -z "$(find "$HOME/.claude/skills" -type l)" ]] || fail "Claude Code off not kept on later runs"
+printf 'y\ny\ny\nn\n\ny\n' | /bin/bash "$MENVCTL" --reconfigure >"$WORK_DIR/claude-on.log" 2>&1
+[[ "$(state .choices.claude)" == 1 ]] || fail "Claude Code on not recorded"
+[[ "$(readlink "$HOME/.claude/skills/$second_skill")" == "$REPO/skills/$second_skill" ]] || fail "skills not relinked"
+[[ -L "$HOME/.claude/skills/$first_skill" ]] && fail "exclusion lost while Claude Code was off"
+grep -qxF "superpowers@claude-plugins-official" "$HOME/.stub-plugins" || fail "plugins not reinstalled"
 
 # --- v1.2.0: every skill removed ---
 step "Simulated v1.2.0: every skill removed; declined update rolls back"
@@ -321,32 +325,24 @@ git -C "$REPO" pull -q --ff-only origin main
 [[ "$(git -C "$REPO" symbolic-ref -q --short HEAD)" == main ]] || fail "update left the branch it was already on"
 [[ "$(state .version)" == v1.3.0 ]] || fail "state version after in-place update"
 
-# --- v1.4.0 adds a Codex plugin while Codex is logged out ---
-step "Simulated v1.4.0: Codex logged out, plugin list fails"
-jq '.codex.plugins += [{"id": "late@openai-curated-remote", "cleanup": []}]' "$SRC/packages.json" \
+# --- v1.4.0 adds a plugin while the plugin list fails ---
+step "Simulated v1.4.0: plugin list fails, then recovers"
+jq '.claude.plugins += [{"id": "late@claude-plugins-official", "cleanup": []}]' "$SRC/packages.json" \
   >"$SRC/packages.json.tmp" && mv "$SRC/packages.json.tmp" "$SRC/packages.json"
-git -C "$SRC" commit -qam "Add a Codex plugin"
+git -C "$SRC" commit -qam "Add a plugin"
 git -C "$SRC" tag v1.4.0
 git -C "$SRC" push -q origin HEAD:main --tags
-touch "$HOME/.stub-codex-logged-out"
-# Turn Codex back on (the reconfigure above turned it off).
-jq '.choices.codex = 1' "$STATE_FILE" >"$STATE_FILE.tmp" && mv "$STATE_FILE.tmp" "$STATE_FILE"
+# A failed plugin list skips plugin changes and keeps the record, so later removals still work.
+recorded_before="$(state '.plugins.claude')"
+touch "$HOME/.stub-list-fails"
 /bin/bash "$MENVCTL" update --yes >"$WORK_DIR/update-1.4.log" 2>&1
 grep -qF "## [1." "$WORK_DIR/update-1.4.log" && fail "release notes older than the installed version shown"
-grep -qF "Codex is not logged in" "$WORK_DIR/update-1.4.log" || fail "logged-out Codex not explained"
-grep -qF "Failed to install Codex plugin late" "$WORK_DIR/update-1.4.log" && fail "logged-out install still attempted"
-[[ "$(state .version)" == v1.4.0 ]] || fail "logged-out Codex blocked the rest of the update"
-rm "$HOME/.stub-codex-logged-out"
+grep -qF "Could not list Claude plugins" "$WORK_DIR/update-1.4.log" || fail "failed plugin list not reported"
+[[ "$(state '.plugins.claude')" == "$recorded_before" ]] || fail "failed plugin list erased the plugin record"
+[[ "$(state .version)" == v1.4.0 ]] || fail "failed plugin list blocked the rest of the update"
+rm "$HOME/.stub-list-fails"
 /bin/bash "$MENVCTL" --yes >/dev/null 2>&1
-grep -qxF "late@openai-curated-remote" "$HOME/.stub-codex-plugins" || fail "plugin not installed after login"
-
-# A failed plugin list skips plugin changes and keeps the record, so later removals still work.
-recorded_before="$(state '.plugins.codex')"
-touch "$HOME/.stub-codex-list-fails"
-/bin/bash "$MENVCTL" --yes >"$WORK_DIR/list-fails.log" 2>&1
-grep -qF "Could not list Codex plugins" "$WORK_DIR/list-fails.log" || fail "failed plugin list not reported"
-[[ "$(state '.plugins.codex')" == "$recorded_before" ]] || fail "failed plugin list erased the plugin record"
-rm "$HOME/.stub-codex-list-fails"
+grep -qxF "late@claude-plugins-official" "$HOME/.stub-plugins" || fail "plugin not installed once the list works"
 
 # --- capture and release, on a separate authoring machine ---
 step "capture: hand-installed skills and plugins"
@@ -363,13 +359,10 @@ mkdir -p "$HOME/.claude/skills/my-skill" "$HOME/.claude/skills/tool-skill"
 printf -- '---\nname: my-skill\n---\n' >"$HOME/.claude/skills/my-skill/SKILL.md"
 printf -- '---\nname: tool-skill\n---\n' >"$HOME/.claude/skills/tool-skill/SKILL.md"
 mkdir "$HOME/.claude/skills/tool-skill/.git"
-# Codex's own skill directory is not where menvctl links, so capture itself must move it.
-mkdir -p "$HOME/.codex/skills/codex-skill"
-printf -- '---\nname: codex-skill\n---\n' >"$HOME/.codex/skills/codex-skill/SKILL.md"
-# A Codex skill linked from a project elsewhere: the link goes, the project stays.
+# A skill linked from a project elsewhere: the link goes, the project stays.
 mkdir -p "$WORK_DIR/projects/ext-skill"
 printf -- '---\nname: ext-skill\n---\n' >"$WORK_DIR/projects/ext-skill/SKILL.md"
-ln -s "$WORK_DIR/projects/ext-skill" "$HOME/.codex/skills/ext-skill"
+ln -s "$WORK_DIR/projects/ext-skill" "$HOME/.claude/skills/ext-skill"
 claude plugin install handmade@claude-plugins-official
 /bin/bash "$AUTHOR/menvctl" capture --yes >"$WORK_DIR/capture.log" 2>&1
 jq -e '.claude.skills | index("my-skill")' "$AUTHOR/packages.json" >/dev/null || fail "hand-made skill not captured"
@@ -379,13 +372,9 @@ jq -e '.claude.skills | index("tool-skill")' "$AUTHOR/packages.json" >/dev/null 
 [[ -f "$AUTHOR/skills/my-skill/SKILL.md" ]] || fail "captured skill not copied into the repo"
 [[ "$(readlink "$HOME/.claude/skills/my-skill")" == "$AUTHOR/skills/my-skill" ]] || fail "captured skill not linked from the repo"
 ls -d "$HOME"/.menvctl-backup/*/.claude/skills/my-skill >/dev/null || fail "captured skill original not backed up"
-jq -e '.codex.skills | index("codex-skill")' "$AUTHOR/packages.json" >/dev/null || fail "Codex skill not captured for Codex"
-[[ -e "$HOME/.codex/skills/codex-skill" ]] && fail "captured Codex skill left in place, so Codex would load it twice"
-ls -d "$HOME"/.menvctl-backup/*/.codex/skills/codex-skill >/dev/null || fail "captured Codex skill not backed up"
-[[ "$(readlink "$HOME/.agents/skills/codex-skill")" == "$AUTHOR/skills/codex-skill" ]] || fail "captured Codex skill not linked"
-[[ -e "$HOME/.codex/skills/ext-skill" || -L "$HOME/.codex/skills/ext-skill" ]] && fail "captured link left in Codex's skill dir"
-[[ -f "$WORK_DIR/projects/ext-skill/SKILL.md" ]] || fail "capture touched a project outside the agent dirs"
-[[ "$(readlink "$HOME/.agents/skills/ext-skill")" == "$AUTHOR/skills/ext-skill" ]] || fail "captured linked skill not linked from the repo"
+ls -d "$HOME"/.menvctl-backup/*/.claude/skills/ext-skill >/dev/null || fail "captured link not backed up"
+[[ -f "$WORK_DIR/projects/ext-skill/SKILL.md" ]] || fail "capture touched a project outside ~/.claude"
+[[ "$(readlink "$HOME/.claude/skills/ext-skill")" == "$AUTHOR/skills/ext-skill" ]] || fail "captured linked skill not linked from the repo"
 
 # n leaves the item untouched, and capture offers it again next time.
 mkdir -p "$HOME/.claude/skills/other-skill"
@@ -399,15 +388,15 @@ output="$(printf 'n\n' | /bin/bash "$AUTHOR/menvctl" capture)"
 grep -qF "Claude skill other-skill" <<<"$output" || fail "skipped skill not offered again"
 rm -rf "$HOME/.claude/skills/other-skill"
 
-# Two different skills with the same name: the second is refused and left in place.
-mkdir -p "$HOME/.claude/skills/dup-skill" "$HOME/.codex/skills/dup-skill"
-printf -- '---\nname: dup-skill\n---\nClaude version\n' >"$HOME/.claude/skills/dup-skill/SKILL.md"
-printf -- '---\nname: dup-skill\n---\nCodex version\n' >"$HOME/.codex/skills/dup-skill/SKILL.md"
+# A different skill already in skills/ under the same name: refused and left in place.
+mkdir -p "$AUTHOR/skills/dup-skill" "$HOME/.claude/skills/dup-skill"
+printf -- '---\nname: dup-skill\n---\nRepo version\n' >"$AUTHOR/skills/dup-skill/SKILL.md"
+printf -- '---\nname: dup-skill\n---\nLocal version\n' >"$HOME/.claude/skills/dup-skill/SKILL.md"
 /bin/bash "$AUTHOR/menvctl" capture --yes >"$WORK_DIR/capture-dup.log" 2>&1
 grep -qF "skills/dup-skill already holds a different skill" "$WORK_DIR/capture-dup.log" || fail "same-name skill conflict not reported"
-jq -e '.codex.skills | index("dup-skill")' "$AUTHOR/packages.json" >/dev/null && fail "conflicting skill added for Codex"
-grep -qF "Codex version" "$HOME/.codex/skills/dup-skill/SKILL.md" || fail "conflicting skill original moved or changed"
-rm -rf "$HOME/.codex/skills/dup-skill"
+jq -e '.claude.skills | index("dup-skill")' "$AUTHOR/packages.json" >/dev/null && fail "conflicting skill added"
+grep -qF "Local version" "$HOME/.claude/skills/dup-skill/SKILL.md" || fail "conflicting skill original moved or changed"
+rm -rf "$HOME/.claude/skills/dup-skill" "$AUTHOR/skills/dup-skill"
 
 step "release: refuses old versions, no changes, secrets, failing checks; writes missing notes"
 # release refuses: an old version, no CHANGELOG section, a secret, failing tests.
@@ -429,16 +418,16 @@ refused "Nothing changed since v1.4.0" /bin/bash "$WORK_DIR/clean-clone/menvctl"
 [[ -z "$(git -C "$WORK_DIR/clean-clone" status --porcelain)" ]] || fail "refused release changed files"
 
 # No CHANGELOG section: release writes one from the changes since v1.4.0. Besides the
-# captured items, drop a Codex plugin and edit a rule file.
-jq '.codex.plugins = [.codex.plugins[] | select(.id != "late@openai-curated-remote")]' "$AUTHOR/packages.json" \
+# captured items, drop a plugin and edit a rule file.
+jq '.claude.plugins = [.claude.plugins[] | select(.id != "late@claude-plugins-official")]' "$AUTHOR/packages.json" \
   >"$AUTHOR/p.tmp" && mv "$AUTHOR/p.tmp" "$AUTHOR/packages.json"
-printf '\n- Review in small steps.\n' >>"$AUTHOR/codex/AGENTS.md"
+printf '\n- Review in small steps.\n' >>"$AUTHOR/claude/CLAUDE.md"
 MENVCTL_RELEASE_TEST=true /bin/bash "$AUTHOR/menvctl" release 1.5.0 </dev/null >"$WORK_DIR/notes.log" 2>&1
 grep -qF "one was written from the changes since v1.4.0" "$WORK_DIR/notes.log" || fail "missing notes not generated"
 notes="$(awk '/^## \[1\.5\.0\]/ { found = 1; next } found && /^## \[/ { exit } found' "$AUTHOR/CHANGELOG.md")"
-for expected in '### Added' '- Claude skill `my-skill`' '- Codex skill `codex-skill`' \
-  '- Claude plugin `handmade@claude-plugins-official`' '### Removed' '- Codex plugin `late@openai-curated-remote`' \
-  '### Changed' '- `codex/AGENTS.md`'; do
+for expected in '### Added' '- Claude skill `my-skill`' '- Claude skill `ext-skill`' \
+  '- Claude plugin `handmade@claude-plugins-official`' '### Removed' '- Claude plugin `late@claude-plugins-official`' \
+  '### Changed' '- `claude/CLAUDE.md`'; do
   grep -qxF -- "$expected" <<<"$notes" || fail "generated notes lack: $expected"
 done
 grep -qE 'packages\.json|CHANGELOG\.md|skills/my-skill' <<<"$notes" && fail "generated notes list files already itemized"
@@ -601,7 +590,7 @@ grep -q "KEYS-OK" "$WORK_DIR/keys.log" ||
 rm -rf "$HOME/.claude/skills/key-skill"
 
 # No version given: the next minor version after the published v1.5.0.
-printf '\n- Keep reviews short.\n' >>"$AUTHOR/codex/AGENTS.md"
+printf '\n- Keep reviews short.\n' >>"$AUTHOR/claude/CLAUDE.md"
 MENVCTL_RELEASE_TEST=true /bin/bash "$AUTHOR/menvctl" release --yes >"$WORK_DIR/release-next.log" 2>&1
 grep -qF "No version given, so this is v1.6.0: the next minor version after v1.5.0" "$WORK_DIR/release-next.log" ||
   fail "next minor version not announced"

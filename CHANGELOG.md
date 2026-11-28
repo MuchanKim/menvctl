@@ -6,6 +6,29 @@ and releases are `vX.Y.Z` tags.
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-11-28
+
+### Changed
+
+- Setup asks about the Claude Code CLI install only when `claude` is missing,
+  in one question that names the install script.
+- Cross-reviews move from Codex `gpt-6-astra` to Antigravity `gemini-4-neon`
+  with thinking level fixed at `xhigh`: `delegate_task` in T3 Code, otherwise
+  `agy --mode plan --sandbox ... -p "<prompt>"`. The review instructions forbid
+  edits, because plan mode does not block writes; `result-brief` passes
+  `--add-dir` so the reviewer can read its diagrams.
+
+### Removed
+
+- Codex support: the Codex setup question, the Codex CLI install,
+  `codex/AGENTS.md`, `codex/config.shared.toml`, the `codex` section of
+  `packages.json`, Codex plugin management, the OpenAI Docs MCP registration,
+  the `[desktop]` settings check, and Codex skills and plugins in `capture`.
+  Updating removes only links into this repo: `~/.codex/AGENTS.md` when it
+  points to `codex/AGENTS.md`, and the `~/.agents/skills` entries that point to
+  `skills/`. Your own files there, Codex plugins, and the rest of `~/.codex`
+  are left in place.
+
 ## [1.6.0] - 2026-11-09
 
 ### Added

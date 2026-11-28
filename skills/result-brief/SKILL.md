@@ -10,7 +10,7 @@ Show what was actually done, as a Markdown reply in the conversation. The diagra
 ## Order
 
 1. After implementation and before review, draw the diagrams (section 2) and save each as an `.svg` file in a temporary directory outside the repository.
-2. Review with a model other than the implementer, without asking, in one read-only call covering code and diagrams (T3 Code `delegate_task`, otherwise `codex exec --sandbox read-only`). The instructions name the SVG files and the base revision and ask, per node and edge, whether it matches the code at its `data-ref` (OK or wrong, with the reason), and what the diagram is missing.
+2. Review with a model other than the implementer, without asking, in one read-only call covering code and diagrams (T3 Code `delegate_task`, otherwise `agy --mode plan --sandbox --model gemini-4-neon --effort xhigh --add-dir <svg-dir> -p "<instructions>"`; headless agy refuses files outside the workspace, so `--add-dir` is required for the SVGs). The instructions forbid editing files, name the SVG files and the base revision and ask, per node and edge, whether it matches the code at its `data-ref` (OK or wrong, with the reason), and what the diagram is missing.
 3. Do not change code for review findings; they go into the brief for the developer. Fix diagram errors the reviewer found, and mark each fixed diagram `리뷰 지적으로 수정`.
 4. Write the brief and stop. Wait for the developer's feedback before acting on any finding.
 

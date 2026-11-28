@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# menvctl: installs, updates, and reports updates for the Codex and Claude Code setup in
+# menvctl: installs, updates, and reports updates for the Claude Code setup in
 # this repository. Stays bash 3.2 compatible because that is what macOS ships.
 
 set -euo pipefail
@@ -22,11 +22,9 @@ NOTICE_LINE="[ -x \"$REPO_DIR/menvctl\" ] && \"$REPO_DIR/menvctl\" check  # menv
 BIN_LINK="$HOME/.local/bin/menvctl"
 # Only plain vX.Y.Z tags are releases; sort -V would rank v1.2.0-rc.1 above v1.2.0.
 RELEASE_TAG='^v[0-9]+\.[0-9]+\.[0-9]+$'
-OPENAI_DOCS_MCP_URL="https://developers.openai.com/mcp"
-# Marketplaces that stay configured even when no managed plugin uses them:
-# Claude's official one and the ones the Codex app provides.
-KEEP_MARKETPLACES="claude-plugins-official openai-curated-remote openai-bundled openai-primary-runtime personal"
-# Backups live outside agent directories so a backed-up skill is not loaded twice.
+# Marketplaces that stay configured even when no managed plugin uses them.
+KEEP_MARKETPLACES="claude-plugins-official"
+# Backups live outside ~/.claude so a backed-up skill is not loaded twice.
 BACKUP_DIR="$HOME/.menvctl-backup/$(date +%Y%m%d-%H%M%S)-$$"
 
 usage() {
@@ -39,7 +37,7 @@ Usage: menvctl [--yes] [--reconfigure]
 
 (no command)   Set up this Mac from this checkout. The first run asks what to
                install; later runs reuse those answers.
---reconfigure  Ask the setup questions again (agents, skills, update notice).
+--reconfigure  Ask the setup questions again (Claude Code, skills, update notice).
 update         Get the latest published version and apply it. Skills, plugins,
                and settings it dropped are removed from this Mac.
 check          Print a notice when a newer version is published (run from ~/.zshrc).
@@ -49,9 +47,9 @@ release        Check menvctl in a throwaway sandbox, then commit, tag the versio
                and publish this checkout to GitHub, and apply it here.
                Writes the "## [X.Y.Z]" CHANGELOG section if it is missing.
                Without X.Y.Z, releases the next minor version (v1.4.2 -> v1.5.0).
---yes          Answer every question with its default. CLI installs
-               are skipped because they run remote install scripts; release
-               publishes only with --yes or y.
+--yes          Answer every question with its default. The Claude Code
+               CLI install is skipped because it runs a remote install
+               script; release publishes only with --yes or y.
 EOF
 }
 
@@ -281,7 +279,7 @@ update() {
 
 # --- choices -----------------------------------------------------------------
 
-USE_CODEX=0 USE_CLAUDE=0 DO_RULES=0 DO_SETTINGS=0 DO_NOTICE=0 DO_TOOLS=0
+USE_CLAUDE=0 DO_RULES=0 DO_SETTINGS=0 DO_NOTICE=0 DO_TOOLS=0
 
 SKILLS=()
 SELECTED=()
@@ -335,7 +333,6 @@ skills_with() {
 # Excluded skills are saved instead of selected ones so new skills install by default.
 load_choices() {
   local excluded i
-  USE_CODEX="$(state_get .choices.codex)"
   USE_CLAUDE="$(state_get .choices.claude)"
   DO_RULES="$(state_get .choices.rules)"
   DO_SETTINGS="$(state_get .choices.settings)"
@@ -349,26 +346,27 @@ load_choices() {
 }
 
 ask_choices() {
-  if ask_yn "Set up Codex?" y; then USE_CODEX=1; else USE_CODEX=0; fi
   if ask_yn "Set up Claude Code?" y; then USE_CLAUDE=1; else USE_CLAUDE=0; fi
-  if ask_yn "Link global rules (AGENTS.md / CLAUDE.md)?" y; then DO_RULES=1; else DO_RULES=0; fi
-  if ask_yn "Apply shared settings (merge Claude settings.json, register the Codex MCP server)?" y; then DO_SETTINGS=1; else DO_SETTINGS=0; fi
+  if ask_yn "Link global rules (CLAUDE.md)?" y; then DO_RULES=1; else DO_RULES=0; fi
+  if ask_yn "Apply shared settings (merge Claude settings.json)?" y; then DO_SETTINGS=1; else DO_SETTINGS=0; fi
   if ask_yn "Show a notice in new shells when an update is released?" y; then DO_NOTICE=1; else DO_NOTICE=0; fi
   choose_skills
-  if [[ "$ASSUME_YES" == 1 ]]; then
-    printf 'Skipping CLI installs in --yes mode.\n'
-  elif ask_yn "Install missing CLIs? Each one asks first." n; then
+  if [[ "$USE_CLAUDE" != 1 ]] || have claude; then
+    :
+  elif [[ "$ASSUME_YES" == 1 ]]; then
+    printf 'Skipping the Claude Code CLI install in --yes mode.\n'
+  elif ask_yn "Install the Claude Code CLI (runs https://claude.ai/install.sh)?" n; then
     DO_TOOLS=1
   fi
 }
 
 # --- skills ------------------------------------------------------------------
 
-# agent_skills <agent>: skills to link for an agent: listed for it in packages.json,
-# present under skills/, and not excluded on this machine. One source, one link per agent.
-agent_skills() {
+# claude_skills: skills to link: listed in packages.json, present under skills/,
+# and not excluded on this machine.
+claude_skills() {
   local listed name
-  listed="$(jq -r --arg a "$1" '.[$a].skills[]?' "$MANIFEST")"
+  listed="$(jq -r '.claude.skills[]?' "$MANIFEST")"
   for name in $(skills_with 1); do
     if grep -qxF "$name" <<<"$listed"; then
       printf '%s\n' "$name"
@@ -376,17 +374,16 @@ agent_skills() {
   done
 }
 
-# skill_warnings: skills/ entries no agent lists, and listed skills that do not exist.
+# skill_warnings: skills/ entries packages.json does not list, and listed skills that do not exist.
 skill_warnings() {
-  local present agent name
+  local present listed name
   present="$(skills_with 1; skills_with 0)"
-  for name in $(lines_minus "$present" "$(jq -r '[.claude.skills[]?, .codex.skills[]?][]' "$MANIFEST")"); do
-    printf '  ! skills/%s is not listed for any agent in packages.json; not linked\n' "$name"
+  listed="$(jq -r '.claude.skills[]?' "$MANIFEST")"
+  for name in $(lines_minus "$present" "$listed"); do
+    printf '  ! skills/%s is not listed in packages.json; not linked\n' "$name"
   done
-  for agent in claude codex; do
-    for name in $(lines_minus "$(jq -r --arg a "$agent" '.[$a].skills[]?' "$MANIFEST")" "$present"); do
-      printf '  ! packages.json lists %s skill %s, but skills/%s does not exist\n' "$(agent_label "$agent")" "$name" "$name"
-    done
+  for name in $(lines_minus "$listed" "$present"); do
+    printf '  ! packages.json lists skill %s, but skills/%s does not exist\n' "$name" "$name"
   done
 }
 
@@ -465,59 +462,42 @@ write_claude_settings() {
 }
 
 # --- plugins -----------------------------------------------------------------
-# <agent> is claude or codex, which is also the CLI name. The CLIs share
-# "plugin marketplace add/remove" but differ in list output and install verbs.
 
-agent_label() { if [[ "$1" == claude ]]; then printf 'Claude'; else printf 'Codex'; fi; }
+installed_plugins() { claude plugin list --json | jq -r '.[].id'; }
 
-installed_plugins() {
-  case "$1" in
-    claude) claude plugin list --json | jq -r '.[].id' ;;
-    codex) codex plugin list --json | jq -r '.installed[]?.pluginId' ;;
-  esac
-}
+configured_marketplaces() { claude plugin marketplace list --json | jq -r '.[].name'; }
 
-configured_marketplaces() {
-  case "$1" in
-    claude) claude plugin marketplace list --json | jq -r '.[].name' ;;
-    codex) codex plugin marketplace list --json | jq -r '.marketplaces[]?.name' ;;
-  esac
-}
-
-# plugin_cleanup <agent> <id>: cleanup paths recorded when the plugin was installed.
+# plugin_cleanup <id>: cleanup paths recorded when the plugin was installed.
 plugin_cleanup() {
   if [[ -f "$STATE_FILE" ]]; then
-    jq -r --arg a "$1" --arg id "$2" '(.plugins[$a]? // [])[]? | select(.id == $id) | .cleanup[]?' "$STATE_FILE"
+    jq -r --arg id "$1" '(.plugins.claude? // [])[]? | select(.id == $id) | .cleanup[]?' "$STATE_FILE"
   fi
 }
 
-# plugin_changes <agent> <0|1 agent enabled>: "+ id" to install, "- id" to remove.
+# plugin_changes <0|1 Claude enabled>: "+ id" to install, "- id" to remove.
 # Only plugins menvctl recorded as installed are ever removed.
 plugin_changes() {
-  local agent="$1" want="" id
-  [[ "$2" == 1 ]] && want="$(jq -r --arg a "$agent" '.[$a].plugins[]?.id' "$MANIFEST")"
-  for id in $(lines_minus "$want" "$(installed_plugins "$agent")"); do printf '+ %s\n' "$id"; done
-  for id in $(lines_minus "$(state_get "(.plugins.$agent? // [])[]?.id")" "$want"); do printf -- '- %s\n' "$id"; done
+  local want="" id
+  [[ "$1" == 1 ]] && want="$(jq -r '.claude.plugins[]?.id' "$MANIFEST")"
+  for id in $(lines_minus "$want" "$(installed_plugins)"); do printf '+ %s\n' "$id"; done
+  for id in $(lines_minus "$(state_get '(.plugins.claude? // [])[]?.id')" "$want"); do printf -- '- %s\n' "$id"; done
 }
 
-# A failed install (for example before codex login) is reported, not fatal; it is
-# not recorded as installed, so the next run tries again.
+# A failed install is reported, not fatal; it is not recorded as installed, so
+# the next run tries again.
 install_plugin() {
-  local agent="$1" id="$2" repo marketplace="${2#*@}"
+  local id="$1" repo marketplace="${1#*@}"
   if ! valid_plugin_id "$id"; then
     printf 'Skipped invalid plugin id: %s\n' "$id" >&2
     return 0
   fi
-  repo="$(jq -r --arg a "$agent" --arg id "$id" '.[$a].plugins[]? | select(.id == $id) | .repo // empty' "$MANIFEST")"
-  if [[ -n "$repo" ]] && ! grep -qxF "$marketplace" <<<"$(configured_marketplaces "$agent")"; then
-    "$agent" plugin marketplace add "$repo" || true
+  repo="$(jq -r --arg id "$id" '.claude.plugins[]? | select(.id == $id) | .repo // empty' "$MANIFEST")"
+  if [[ -n "$repo" ]] && ! grep -qxF "$marketplace" <<<"$(configured_marketplaces)"; then
+    claude plugin marketplace add "$repo" || true
   fi
-  case "$agent" in
-    claude) if [[ "$ASSUME_YES" == 1 ]]; then set -- claude plugin install -y "$id"; else set -- claude plugin install "$id"; fi ;;
-    codex) set -- codex plugin add "$id" ;;
-  esac
+  if [[ "$ASSUME_YES" == 1 ]]; then set -- claude plugin install -y "$id"; else set -- claude plugin install "$id"; fi
   if ! "$@"; then
-    printf 'Failed to install %s plugin %s; run menvctl again once the error above is fixed.\n' "$(agent_label "$agent")" "$id" >&2
+    printf 'Failed to install Claude plugin %s; run menvctl again once the error above is fixed.\n' "$id" >&2
   fi
 }
 
@@ -527,22 +507,19 @@ valid_plugin_id() {
 }
 
 # Cleanup paths come from the state file because the new manifest no longer lists the plugin.
-# They are limited to agent directories so a bad entry cannot move unrelated files.
+# They are limited to ~/.claude so a bad entry cannot move unrelated files.
 remove_plugin() {
-  local agent="$1" id="$2" marketplace="${2#*@}" path
+  local id="$1" marketplace="${1#*@}" path
   if ! valid_plugin_id "$id"; then
     printf 'Skipped invalid plugin id: %s\n' "$id" >&2
     return 0
   fi
-  if grep -qxF "$id" <<<"$(installed_plugins "$agent")"; then
-    case "$agent" in
-      claude) claude plugin uninstall "$id" ;;
-      codex) codex plugin remove "$id" ;;
-    esac
+  if grep -qxF "$id" <<<"$(installed_plugins)"; then
+    claude plugin uninstall "$id"
   fi
   # claude plugin uninstall keeps the re-downloadable copy, so delete it outright.
   local cache_dir="$HOME/.claude/plugins/cache/$marketplace/${id%@*}"
-  if [[ "$agent" == claude && -d "$cache_dir" ]]; then
+  if [[ -d "$cache_dir" ]]; then
     rm -rf "$cache_dir"
     rmdir "$(dirname -- "$cache_dir")" 2>/dev/null || true
     printf 'Removed plugin cache: %s\n' "$cache_dir"
@@ -551,111 +528,64 @@ remove_plugin() {
     [[ -n "$path" ]] || continue
     case "$path" in
       *..*) printf 'Skipped cleanup path with "..": %s\n' "$path" >&2; continue ;;
-      "~/.claude/"?* | "~/.codex/"?*) ;;
-      *) printf 'Skipped cleanup path outside ~/.claude and ~/.codex: %s\n' "$path" >&2; continue ;;
+      "~/.claude/"?*) ;;
+      *) printf 'Skipped cleanup path outside ~/.claude: %s\n' "$path" >&2; continue ;;
     esac
     path="$HOME/${path#\~/}"
     if [[ -e "$path" || -L "$path" ]]; then
       move_to_backup "$path"
     fi
-  done <<<"$(plugin_cleanup "$agent" "$id")"
+  done <<<"$(plugin_cleanup "$id")"
   if [[ " $KEEP_MARKETPLACES " != *" $marketplace "* ]] &&
-    ! grep -q "@$marketplace\$" <<<"$(installed_plugins "$agent")" &&
-    grep -qxF "$marketplace" <<<"$(configured_marketplaces "$agent")"; then
-    "$agent" plugin marketplace remove "$marketplace"
+    ! grep -q "@$marketplace\$" <<<"$(installed_plugins)" &&
+    grep -qxF "$marketplace" <<<"$(configured_marketplaces)"; then
+    claude plugin marketplace remove "$marketplace"
   fi
 }
 
 print_plugin_plan() {
-  local agent="$1" changes="$2" op id path
+  local op id path
   while read -r op id; do
     [[ -n "$op" ]] || continue
-    printf '  %s plugin (%s) %s\n' "$op" "$(agent_label "$agent")" "$id"
+    printf '  %s plugin %s\n' "$op" "$id"
     if [[ "$op" == - ]]; then
       while read -r path; do
         [[ -n "$path" ]] && printf '      move to backup: %s\n' "$path"
-      done <<<"$(plugin_cleanup "$agent" "$id")"
+      done <<<"$(plugin_cleanup "$id")"
     fi
-  done <<<"$changes"
+  done <<<"$1"
   return 0
 }
 
-# for-loops, not read: plugin CLIs may prompt and would consume a here-string on stdin.
+# for-loops, not read: the plugin CLI may prompt and would consume a here-string on stdin.
 apply_plugin_changes() {
-  local agent="$1" id
-  for id in $(sed -n 's/^+ //p' <<<"$2"); do install_plugin "$agent" "$id"; done
-  for id in $(sed -n 's/^- //p' <<<"$2"); do remove_plugin "$agent" "$id"; done
+  local id
+  for id in $(sed -n 's/^+ //p' <<<"$1"); do install_plugin "$id"; done
+  for id in $(sed -n 's/^- //p' <<<"$1"); do remove_plugin "$id"; done
 }
 
-# recorded_plugins <agent> <0|1 agent enabled>: manifest entries now installed, as JSON.
+# recorded_plugins <0|1 Claude enabled>: manifest entries now installed, as JSON.
 # When the CLI is missing or its list fails, the previous record is kept: an empty
 # record would hide installed plugins from later removals.
 recorded_plugins() {
-  local agent="$1" ids
-  if have "$agent" && ids="$(installed_plugins "$agent")"; then
-    if [[ "$2" != 1 ]]; then
+  local ids
+  if have claude && ids="$(installed_plugins)"; then
+    if [[ "$1" != 1 ]]; then
       printf '[]'
     else
-      jq --arg a "$agent" --argjson ids "$(printf '%s\n' "$ids" | jq -R . | jq -s .)" \
-        '[.[$a].plugins[]? | select(.id as $id | $ids | index($id))]' "$MANIFEST"
+      jq --argjson ids "$(printf '%s\n' "$ids" | jq -R . | jq -s .)" \
+        '[.claude.plugins[]? | select(.id as $id | $ids | index($id))]' "$MANIFEST"
     fi
   else
-    state_get "(.plugins.$agent? // [])" | grep . || printf '[]'
+    state_get '(.plugins.claude? // [])' | grep . || printf '[]'
   fi
 }
 
 # --- external tools ----------------------------------------------------------
 
+# Asked for in ask_choices, which shows the script it runs.
 install_tools() {
-  if [[ "$USE_CODEX" == 1 ]] && ! have codex; then
-    if ! have npm; then
-      printf 'npm not found; install Node.js first to install the codex CLI.\n' >&2
-    elif ask_yn "Install Codex CLI (npm install -g @openai/codex)?" n; then
-      npm install -g @openai/codex
-    fi
-  fi
-
-  if [[ "$USE_CLAUDE" != 1 ]]; then
-    return
-  fi
-  if ! have claude && ask_yn "Install Claude Code CLI (runs https://claude.ai/install.sh)?" n; then
-    curl -fsSL https://claude.ai/install.sh | bash
-  fi
-}
-
-# config.toml is rewritten by the Codex app, so only the MCP server is written
-# (through the Codex CLI) and the [desktop] keys are reported, not edited.
-apply_codex_settings() {
-  local local_config="$HOME/.codex/config.toml"
-
-  if have codex; then
-    if codex mcp get openaiDeveloperDocs >/dev/null 2>&1; then
-      printf 'Already registered: openaiDeveloperDocs MCP\n'
-    else
-      codex mcp add openaiDeveloperDocs --url "$OPENAI_DOCS_MCP_URL"
-    fi
-  else
-    printf 'codex not found; skipped openaiDeveloperDocs MCP registration.\n' >&2
-  fi
-
-  if [[ ! -f "$local_config" ]]; then
-    printf 'No %s yet; copy the [desktop] keys from codex/config.shared.toml after the first Codex launch.\n' "$local_config"
-    return
-  fi
-
-  python3 - "$REPO_DIR/codex/config.shared.toml" "$local_config" <<'PY' 2>/dev/null ||
-import sys, tomllib
-
-shared, local = (tomllib.load(open(path, "rb")) for path in sys.argv[1:])
-local_desktop = local.get("desktop", {})
-drift = [key for key, value in shared.get("desktop", {}).items() if local_desktop.get(key) != value]
-if drift:
-    print("Differs from codex/config.shared.toml in [desktop]: " + ", ".join(drift))
-    print("Replace those keys in ~/.codex/config.toml with the shared values.")
-else:
-    print("Already in sync: [desktop] Git instructions")
-PY
-    printf 'Could not compare [desktop] keys (needs python3 3.11+); compare codex/config.shared.toml manually.\n'
+  curl -fsSL https://claude.ai/install.sh | bash
 }
 
 # Writes through cat so a symlinked ~/.zshrc stays a symlink; the old file is backed up first.
@@ -670,29 +600,24 @@ remove_notice() {
 
 # --- capture -----------------------------------------------------------------
 
-# Skill directories each agent reads. ~/.codex/skills holds Codex's own user skills.
-SKILL_DIRS="claude:$HOME/.claude/skills codex:$HOME/.agents/skills codex:$HOME/.codex/skills"
+SKILLS_DIR="$HOME/.claude/skills"
 
-# capture_candidates: tab-separated "kind agent name source" lines for skills and
+# capture_candidates: tab-separated "kind name source found" lines for skills and
 # plugins installed here that packages.json does not track. Skipped: links into
-# this repo, skills a tool installed (a .git is a tool checkout), turned-off plugins, and plugins the Codex app bundles or installs by default.
+# this repo, skills a tool installed (a .git is a tool checkout), and turned-off plugins.
 capture_candidates() {
-  local entry agent dir path name target list managed id repo repo_phys
+  local path name target list managed id repo repo_phys
   # Physical paths on both sides: a resolved link reads /private/var where $HOME may say /var.
   repo_phys="$(cd -P -- "$REPO_DIR" && pwd)"
-  for entry in $SKILL_DIRS; do
-    agent="${entry%%:*}"
-    dir="${entry#*:}"
-    managed="$(jq -r --arg a "$agent" '.[$a].skills[]?' "$MANIFEST")"
-    for path in "$dir"/*; do
-      name="$(basename -- "$path")"
-      target="$(cd -P -- "$path" 2>/dev/null && pwd || true)"
-      [[ -n "$target" && -f "$target/SKILL.md" ]] || continue
-      case "$target" in "$repo_phys"/*) continue ;; esac
-      [[ -e "$target/.git" ]] && continue
-      grep -qxF "$name" <<<"$managed" && continue
-      printf 'skill\t%s\t%s\t%s\t%s\n' "$agent" "$name" "$target" "$path"
-    done
+  managed="$(jq -r '.claude.skills[]?' "$MANIFEST")"
+  for path in "$SKILLS_DIR"/*; do
+    name="$(basename -- "$path")"
+    target="$(cd -P -- "$path" 2>/dev/null && pwd || true)"
+    [[ -n "$target" && -f "$target/SKILL.md" ]] || continue
+    case "$target" in "$repo_phys"/*) continue ;; esac
+    [[ -e "$target/.git" ]] && continue
+    grep -qxF "$name" <<<"$managed" && continue
+    printf 'skill\t%s\t%s\t%s\n' "$name" "$target" "$path"
   done
 
   if have claude && list="$(claude plugin list --json)"; then
@@ -701,20 +626,7 @@ capture_candidates() {
       grep -qxF "$id" <<<"$managed" && continue
       repo="$(claude plugin marketplace list --json |
         jq -r --arg m "${id#*@}" '.[] | select(.name == $m and .source == "github") | .repo // empty')"
-      printf 'plugin\tclaude\t%s\t%s\n' "$id" "$repo"
-    done
-  fi
-  if have codex && list="$(codex plugin list --json)"; then
-    managed="$(jq -r '.codex.plugins[]?.id' "$MANIFEST")"
-    for id in $(jq -r '.installed[]?
-        | select(.enabled != false and .installPolicy != "INSTALLED_BY_DEFAULT")
-        | (.marketplaceName // "") as $m
-        | select(["openai-bundled", "openai-primary-runtime"] | index($m) | not)
-        | .pluginId' <<<"$list"); do
-      grep -qxF "$id" <<<"$managed" && continue
-      repo="$(jq -r --arg id "$id" '.installed[] | select(.pluginId == $id)
-        | .marketplaceSource | select(.sourceType? == "git") | .source // empty' <<<"$list")"
-      printf 'plugin\tcodex\t%s\t%s\n' "$id" "$repo"
+      printf 'plugin\t%s\t%s\n' "$id" "$repo"
     done
   fi
   return 0
@@ -724,17 +636,17 @@ manifest_update() {
   jq "$@" "$MANIFEST" >"$MANIFEST.tmp" && mv "$MANIFEST.tmp" "$MANIFEST"
 }
 
-# The repo copy becomes the source, so the agent must not also load the old one:
-# the entry found in the agent's directory (a folder or a link) moves to the
-# backup, and so does a link's target when it sits in an agent directory too.
+# The repo copy becomes the source, so Claude must not also load the old one:
+# the entry found in ~/.claude/skills (a folder or a link) moves to the backup,
+# and so does a link's target when it sits in ~/.claude/skills too.
 # A target elsewhere (your own project) is left alone.
 # Fails, changing nothing, when skills/<name> already holds a different skill.
 capture_skill() {
-  local agent="$1" name="$2" source="$3" found="$4" entry dir
+  local name="$1" source="$2" found="$3" dir
   if [[ -e "$REPO_DIR/skills/$name" ]]; then
     if ! diff -rq "$source" "$REPO_DIR/skills/$name" >/dev/null 2>&1; then
-      printf 'Skipped %s skill %s: skills/%s already holds a different skill. Rename one and capture again.\n' \
-        "$(agent_label "$agent")" "$name" "$name" >&2
+      printf 'Skipped Claude skill %s: skills/%s already holds a different skill. Rename one and capture again.\n' \
+        "$name" "$name" >&2
       return 1
     fi
   else
@@ -742,27 +654,25 @@ capture_skill() {
     cp -R "$source" "$REPO_DIR/skills/$name"
     printf 'Copied: %s -> skills/%s\n' "$source" "$name"
   fi
-  manifest_update --arg a "$agent" --arg n "$name" '.[$a].skills = ((.[$a].skills // []) + [$n] | unique)'
+  manifest_update --arg n "$name" '.claude.skills = ((.claude.skills // []) + [$n] | unique)'
   if [[ -e "$found" || -L "$found" ]]; then
     move_to_backup "$found"
   fi
-  # $source is a physical path; compare against physical skill directories.
-  for entry in $SKILL_DIRS; do
-    dir="$(cd -P -- "${entry#*:}" 2>/dev/null && pwd || true)"
-    if [[ -n "$dir" && "$source" == "$dir/"* && -e "$source" ]]; then
-      move_to_backup "${entry#*:}/${source#"$dir"/}"
-    fi
-  done
+  # $source is a physical path; compare against the physical skills directory.
+  dir="$(cd -P -- "$SKILLS_DIR" 2>/dev/null && pwd || true)"
+  if [[ -n "$dir" && "$source" == "$dir/"* && -e "$source" ]]; then
+    move_to_backup "$SKILLS_DIR/${source#"$dir"/}"
+  fi
 }
 
 capture_plugin() {
-  local agent="$1" id="$2" repo="$3"
+  local id="$1" repo="$2"
   if ! valid_plugin_id "$id"; then
     printf 'Skipped invalid plugin id: %s\n' "$id" >&2
     return 0
   fi
-  manifest_update --arg a "$agent" --arg id "$id" --arg repo "$repo" \
-    '.[$a].plugins = ((.[$a].plugins // []) + [{id: $id, cleanup: []} + (if $repo == "" then {} else {repo: $repo} end)])'
+  manifest_update --arg id "$id" --arg repo "$repo" \
+    '.claude.plugins = ((.claude.plugins // []) + [{id: $id, cleanup: []} + (if $repo == "" then {} else {repo: $repo} end)])'
   if [[ -z "$repo" && " $KEEP_MARKETPLACES " != *" ${id#*@} "* ]]; then
     printf 'Added %s without a marketplace repo; add "repo" to it in packages.json if other machines need it.\n' "$id"
   fi
@@ -793,7 +703,7 @@ where_found() {
 }
 
 capture() {
-  local kind agent name source found added=0 candidates
+  local kind name source found added=0 candidates
   have jq || { printf 'jq is required.\n' >&2; return 1; }
   candidates="$(capture_candidates)"
   if [[ -z "$candidates" ]]; then
@@ -803,8 +713,8 @@ capture() {
 
   capture_guide
   # Candidates come in on fd 3 so each answer is read from the keyboard.
-  while IFS=$'\t' read -r kind agent name source found <&3; do
-    printf '%s %s %s\n' "$(agent_label "$agent")" "$kind" "$name"
+  while IFS=$'\t' read -r kind name source found <&3; do
+    printf 'Claude %s %s\n' "$kind" "$name"
     where_found "$kind" "$found" "$source"
     if [[ "$ASSUME_YES" == 1 ]]; then
       printf 'Track it? [y/n] y\n'
@@ -814,9 +724,9 @@ capture() {
     fi
     printf '\n'
     if [[ "$kind" == skill ]]; then
-      capture_skill "$agent" "$name" "$source" "$found" && added=$((added + 1))
+      capture_skill "$name" "$source" "$found" && added=$((added + 1))
     else
-      capture_plugin "$agent" "$name" "$source"
+      capture_plugin "$name" "$source"
       added=$((added + 1))
     fi
   done 3<<<"$candidates"
@@ -856,12 +766,11 @@ changelog_draft() {
     old="$(git -C "$REPO_DIR" show "refs/tags/$previous:packages.json" 2>/dev/null || printf '{}')"
   fi
   items="$(jq -rn --argjson old "$old" --slurpfile new "$MANIFEST" '
-    $new[0] as $new | {"claude": "Claude", "codex": "Codex"} as $label
-    | ["claude", "codex"][] as $a
-    | (([$new[$a].skills[]?] - [$old[$a].skills[]?])[] | "Added\t\($label[$a]) skill `\(.)`"),
-      (([$old[$a].skills[]?] - [$new[$a].skills[]?])[] | "Removed\t\($label[$a]) skill `\(.)`"),
-      (([$new[$a].plugins[]?.id] - [$old[$a].plugins[]?.id])[] | "Added\t\($label[$a]) plugin `\(.)`"),
-      (([$old[$a].plugins[]?.id] - [$new[$a].plugins[]?.id])[] | "Removed\t\($label[$a]) plugin `\(.)`")')"
+    $new[0].claude as $new | $old.claude as $old
+    | (([$new.skills[]?] - [$old.skills[]?])[] | "Added\tClaude skill `\(.)`"),
+      (([$old.skills[]?] - [$new.skills[]?])[] | "Removed\tClaude skill `\(.)`"),
+      (([$new.plugins[]?.id] - [$old.plugins[]?.id])[] | "Added\tClaude plugin `\(.)`"),
+      (([$old.plugins[]?.id] - [$new.plugins[]?.id])[] | "Removed\tClaude plugin `\(.)`")')"
 
   # Other changed files; the first release has no baseline, so it lists only packages.json items.
   if [[ -n "$previous" ]]; then
@@ -1090,26 +999,32 @@ release() {
 # --- apply -------------------------------------------------------------------
 
 apply() {
-  local version codex_changes="" claude_changes="" settings_merged=""
-  local claude_plugins="" codex_plugins="" codex_login_needed=0 agent use line plugins_json settings_json
+  local version claude_changes="" settings_merged="" claude_plugins="" line plugins_json settings_json
+  local codex_skills="" codex_rules=0
 
   have jq || { printf 'jq is required.\n' >&2; return 1; }
   version="$(current_version)"
   printf 'menvctl %s: %s\n\n' "$version" "$REPO_DIR"
 
   # A state without choices (left by an older or interrupted run) counts as none.
-  if [[ -n "$(state_get .choices.codex)" && "$RECONFIGURE" != 1 ]]; then
+  if [[ -n "$(state_get .choices.claude)" && "$RECONFIGURE" != 1 ]]; then
     load_choices
     printf 'Using saved choices (menvctl --reconfigure to change them).\n'
   else
-    [[ -n "$(state_get .choices.codex)" ]] && load_choices
+    [[ -n "$(state_get .choices.claude)" ]] && load_choices
     ask_choices
   fi
-  # Before planning, so a CLI installed here gets its plugins in this run. Each tool asks first.
+  # Before planning, so a CLI installed here gets its plugins in this run.
   [[ "$DO_TOOLS" == 1 ]] && install_tools
 
-  codex_changes="$(skill_changes "$HOME/.agents/skills" "$([[ "$USE_CODEX" == 1 ]] && agent_skills codex)")"
-  claude_changes="$(skill_changes "$HOME/.claude/skills" "$([[ "$USE_CLAUDE" == 1 ]] && agent_skills claude)")"
+  claude_changes="$(skill_changes "$HOME/.claude/skills" "$([[ "$USE_CLAUDE" == 1 ]] && claude_skills)")"
+  # Releases before Codex support was dropped linked these; only links into this repo are touched.
+  # shortcut: kept for Macs still on an older release, delete once every Mac has updated.
+  # Skipped when ~/.agents/skills is ~/.claude/skills under another name: those links are Claude's.
+  if [[ "$(cd -P -- "$HOME/.agents/skills" 2>/dev/null && pwd || true)" != "$(cd -P -- "$HOME/.claude/skills" 2>/dev/null && pwd || true)" ]]; then
+    codex_skills="$(skill_changes "$HOME/.agents/skills" "")"
+  fi
+  [[ "$(readlink "$HOME/.codex/AGENTS.md" 2>/dev/null || true)" == "$REPO_DIR/codex/AGENTS.md" ]] && codex_rules=1
 
   if [[ "$USE_CLAUDE" == 1 && "$DO_SETTINGS" == 1 ]]; then
     settings_merged="$(claude_settings_merged)"
@@ -1118,40 +1033,25 @@ apply() {
     fi
   fi
 
-  for agent in claude codex; do
-    use="$USE_CLAUDE"
-    [[ "$agent" == codex ]] && use="$USE_CODEX"
-    if have "$agent" && ! installed_plugins "$agent" >/dev/null; then
-      printf 'Could not list %s plugins; plugin changes are skipped this run.\n' "$(agent_label "$agent")" >&2
-    elif have "$agent"; then
-      line="$(plugin_changes "$agent" "$use")"
-      # Codex's remote catalog needs a login; skip installs once instead of failing each one.
-      if [[ "$agent" == codex ]] && grep -q '^+ ' <<<"$line" && ! codex login status >/dev/null 2>&1; then
-        codex_login_needed=1
-        line="$(grep -v '^+ ' <<<"$line" || true)"
-      fi
-      if [[ "$agent" == claude ]]; then claude_plugins="$line"; else codex_plugins="$line"; fi
-    elif [[ "$use" == 1 ]]; then
-      printf '%s not found; %s plugin changes are skipped until it is installed.\n' "$agent" "$(agent_label "$agent")"
-    fi
-  done
+  if have claude && ! installed_plugins >/dev/null; then
+    printf 'Could not list Claude plugins; plugin changes are skipped this run.\n' >&2
+  elif have claude; then
+    claude_plugins="$(plugin_changes "$USE_CLAUDE")"
+  elif [[ "$USE_CLAUDE" == 1 ]]; then
+    printf 'claude not found; Claude plugin changes are skipped until it is installed.\n'
+  fi
 
   printf '\nPlan for %s:\n' "$version"
   if [[ "$(readlink "$BIN_LINK" 2>/dev/null || true)" != "$REPO_DIR/menvctl" ]]; then
     printf '  link   ~/.local/bin/menvctl\n'
   fi
-  [[ "$USE_CODEX" == 1 && "$DO_RULES" == 1 ]] && printf '  link   ~/.codex/AGENTS.md\n'
   [[ "$USE_CLAUDE" == 1 && "$DO_RULES" == 1 ]] && printf '  link   ~/.claude/CLAUDE.md\n'
-  while read -r line; do [[ -n "$line" ]] && printf '  %s skill (Codex) %s\n' "${line%% *}" "${line#* }"; done <<<"$codex_changes"
-  while read -r line; do [[ -n "$line" ]] && printf '  %s skill (Claude) %s\n' "${line%% *}" "${line#* }"; done <<<"$claude_changes"
-  print_plugin_plan claude "$claude_plugins"
-  print_plugin_plan codex "$codex_plugins"
-  if [[ "$codex_login_needed" == 1 ]]; then
-    printf '  ! Codex is not logged in: run codex login, then menvctl again to install its plugins\n'
-  fi
+  while read -r line; do [[ -n "$line" ]] && printf '  %s skill %s\n' "${line%% *}" "${line#* }"; done <<<"$claude_changes"
+  print_plugin_plan "$claude_plugins"
+  while read -r line; do [[ -n "$line" ]] && printf '  - Codex skill link %s\n' "${line#* }"; done <<<"$codex_skills"
+  [[ "$codex_rules" == 1 ]] && printf '  - Codex rules link ~/.codex/AGENTS.md\n'
   skill_warnings
   [[ -n "$settings_merged" ]] && printf '  ~ merge ~/.claude/settings.json\n'
-  [[ "$USE_CODEX" == 1 && "$DO_SETTINGS" == 1 ]] && printf '  check  Codex MCP and [desktop] settings\n'
   if [[ "$DO_NOTICE" == 1 ]] && ! grep -qxF "$NOTICE_LINE" "$ZSHRC" 2>/dev/null; then
     printf '  + update notice in ~/.zshrc\n'
   elif [[ "$DO_NOTICE" != 1 ]] && grep -qxF "$NOTICE_LINE" "$ZSHRC" 2>/dev/null; then
@@ -1173,22 +1073,18 @@ apply() {
     *) printf 'Add ~/.local/bin to PATH to run menvctl from anywhere.\n' ;;
   esac
 
-  if [[ "$USE_CODEX" == 1 ]]; then
-    printf '\n== Codex ==\n'
-    [[ "$DO_RULES" == 1 ]] && link_item "$REPO_DIR/codex/AGENTS.md" "$HOME/.codex/AGENTS.md"
-    [[ "$DO_SETTINGS" == 1 ]] && apply_codex_settings
-  fi
-  apply_skill_changes "$HOME/.agents/skills" "$codex_changes"
-
   if [[ "$USE_CLAUDE" == 1 ]]; then
     printf '\n== Claude Code ==\n'
     [[ "$DO_RULES" == 1 ]] && link_item "$REPO_DIR/claude/CLAUDE.md" "$HOME/.claude/CLAUDE.md"
     [[ -n "$settings_merged" ]] && write_claude_settings "$settings_merged"
   fi
   apply_skill_changes "$HOME/.claude/skills" "$claude_changes"
+  apply_plugin_changes "$claude_plugins"
 
-  apply_plugin_changes claude "$claude_plugins"
-  apply_plugin_changes codex "$codex_plugins"
+  apply_skill_changes "$HOME/.agents/skills" "$codex_skills"
+  if [[ "$codex_rules" == 1 ]]; then
+    rm "$HOME/.codex/AGENTS.md" && printf 'Unlinked: %s\n' "$HOME/.codex/AGENTS.md"
+  fi
 
   if [[ "$DO_NOTICE" == 1 ]] && ! grep -qxF "$NOTICE_LINE" "$ZSHRC" 2>/dev/null; then
     printf '\n%s\n' "$NOTICE_LINE" >>"$ZSHRC"
@@ -1198,20 +1094,19 @@ apply() {
   fi
 
   # Record what is now installed so the next update knows what to remove.
-  plugins_json="$(jq -n --argjson claude "$(recorded_plugins claude "$USE_CLAUDE")" \
-    --argjson codex "$(recorded_plugins codex "$USE_CODEX")" '{claude: $claude, codex: $codex}')"
+  plugins_json="$(jq -n --argjson claude "$(recorded_plugins "$USE_CLAUDE")" '{claude: $claude}')"
   settings_json="$(state_get .claude_settings)"
   [[ "$USE_CLAUDE" == 1 && "$DO_SETTINGS" == 1 ]] && settings_json="$(cat "$SHARED_SETTINGS")"
   [[ -n "$settings_json" ]] || settings_json='{}'
 
   mkdir -p "$STATE_DIR"
   jq -n --arg version "$version" \
-    --argjson codex "$USE_CODEX" --argjson claude "$USE_CLAUDE" --argjson rules "$DO_RULES" \
+    --argjson claude "$USE_CLAUDE" --argjson rules "$DO_RULES" \
     --argjson settings "$DO_SETTINGS" --argjson notice "$DO_NOTICE" \
     --arg excluded "$(skills_with 0)" \
     --argjson plugins "$plugins_json" --argjson claude_settings "$settings_json" \
     '{version: $version,
-      choices: {codex: $codex, claude: $claude, rules: $rules, settings: $settings, notice: $notice,
+      choices: {claude: $claude, rules: $rules, settings: $settings, notice: $notice,
                 excluded_skills: ($excluded | split("\n") | map(select(. != "")))},
       plugins: $plugins, claude_settings: $claude_settings}' >"$STATE_FILE.tmp"
   # Replaced only once complete, so a failure above never leaves an empty state.

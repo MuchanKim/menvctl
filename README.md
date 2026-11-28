@@ -4,10 +4,10 @@
 [![release](https://img.shields.io/github/v/tag/MuchanKim/menvctl?sort=semver&label=release)](https://github.com/MuchanKim/menvctl/tags)
 [![license](https://img.shields.io/github/license/MuchanKim/menvctl)](LICENSE)
 ![platform](https://img.shields.io/badge/platform-macOS-lightgrey?logo=apple)
-![agents](https://img.shields.io/badge/agents-Claude%20Code%20%7C%20Codex-blueviolet)
+![agent](https://img.shields.io/badge/agent-Claude%20Code-blueviolet)
 
-My AI coding agent environment as code. One command sets up Codex and Claude
-Code on a new Mac — global rules, skills, plugins, and shared settings — and
+My AI coding agent environment as code. One command sets up Claude Code on a
+new Mac — global rules, skills, plugins, and shared settings — and
 `menvctl update` keeps every machine on the latest release, including removing
 what a release dropped.
 
@@ -18,8 +18,7 @@ what a release dropped.
 
 - macOS (the system bash 3.2 is enough)
 - `git` and `jq` (both ship with macOS and the Command Line Tools)
-- [Claude Code](https://claude.com/claude-code) and/or
-  [Codex](https://github.com/openai/codex) — menvctl can install missing CLIs
+- [Claude Code](https://claude.com/claude-code) — menvctl can install it if missing
 
 ## Quick start
 
@@ -28,16 +27,15 @@ git clone https://github.com/MuchanKim/menvctl.git ~/menvctl
 ~/menvctl/menvctl
 ```
 
-The first run asks which agents to set up, whether to link the global rules,
+The first run asks whether to set up Claude Code, link the global rules,
 apply shared settings, and show update notices, and which skills to link. It
 then prints a plan and asks once before changing anything:
 
 ```text
 Plan for v1.0.0:
-  link   ~/.codex/AGENTS.md
   link   ~/.claude/CLAUDE.md
-  + skill (Claude) swiftui-pro
-  + plugin (Claude) swift-lsp@claude-plugins-official
+  + skill swiftui-pro
+  + plugin swift-lsp@claude-plugins-official
   ~ merge ~/.claude/settings.json
   + update notice in ~/.zshrc
 Apply this plan? [y/n]
@@ -56,7 +54,7 @@ menvctl links itself to `~/.local/bin/menvctl`, so later runs are just
 |---|---|
 | `menvctl` | Apply the checked-out version with this machine's saved choices |
 | `menvctl --reconfigure` | Ask the setup questions again |
-| `menvctl --yes` | Accept defaults and the plan without asking (skips CLI installs) |
+| `menvctl --yes` | Accept defaults and the plan without asking (skips the Claude Code CLI install) |
 | `menvctl update` | Check out the latest release, show its changelog, and apply it |
 | `menvctl check` | Print a notice if a newer release exists (runs from `~/.zshrc`) |
 | `menvctl capture` | Add skills and plugins you installed by hand to `packages.json` |
@@ -70,55 +68,48 @@ one Mac only use `menvctl --reconfigure` and are never published.
 
 | I want to… | Do this |
 |---|---|
-| Set up a new Mac | `git clone https://github.com/MuchanKim/menvctl.git ~/menvctl && ~/menvctl/menvctl`. If Codex is not logged in yet, run `codex login`, then `menvctl` again for its plugins |
+| Set up a new Mac | `git clone https://github.com/MuchanKim/menvctl.git ~/menvctl && ~/menvctl/menvctl` |
 | Get the latest release | `menvctl update` (a new shell tells you when one is out) |
-| Add a skill for every Mac | Put it in `skills/<name>/`, list it under `claude.skills` and/or `codex.skills` in `packages.json`, then release |
-| Add a plugin for every Mac | Add `{ "id": "name@marketplace", "repo": "owner/repo", "cleanup": [] }` under `claude.plugins` or `codex.plugins`, then release |
+| Add a skill for every Mac | Put it in `skills/<name>/`, list it under `claude.skills` in `packages.json`, then release |
+| Add a plugin for every Mac | Add `{ "id": "name@marketplace", "repo": "owner/repo", "cleanup": [] }` under `claude.plugins`, then release |
 | Keep something I installed by hand on every Mac | `menvctl capture`, then release |
 | Remove a skill or plugin from every Mac | Delete it from `packages.json` (and `skills/`), then release; `update` uninstalls it everywhere |
-| Change the global rules | Edit `claude/CLAUDE.md` or `codex/AGENTS.md`, then release. This Mac sees the edit at once: the rules are symlinks into the repo |
+| Change the global rules | Edit `claude/CLAUDE.md`, then release. This Mac sees the edit at once: the rules file is a symlink into the repo |
 | Change shared Claude settings | Edit `claude/settings.shared.json`, then release. Keys you remove are removed from each Mac unless edited there |
-| Skip a skill, an agent, or the update notice on this Mac only | `menvctl --reconfigure` |
+| Skip a skill or the update notice on this Mac only | `menvctl --reconfigure` |
 | Publish my changes | `menvctl release` (next minor version), or `menvctl release X.Y.Z` to choose. It writes the CHANGELOG section if you have not |
 | Undo something menvctl replaced or removed | Copy it back from `~/.menvctl-backup/<timestamp>/`, which mirrors paths under `~` |
 
-Not managed, so set by hand on each Mac: model choice, credentials, Codex hooks,
-and the `[desktop]` keys of `~/.codex/config.toml` (menvctl reports when they
-differ from `codex/config.shared.toml`).
+Not managed, so set by hand on each Mac: model choice and credentials.
 
 ## What it manages
 
 | What | Source in this repo | Installed to |
 |---|---|---|
-| Global rules | `codex/AGENTS.md`, `claude/CLAUDE.md` | `~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md` (symlinks) |
-| Skills | `skills/<name>/`, assigned per agent in `packages.json` | `~/.agents/skills` (Codex), `~/.claude/skills` (Claude Code) |
-| Plugins | `packages.json` | `claude plugin install`, `codex plugin add` |
+| Global rules | `claude/CLAUDE.md` | `~/.claude/CLAUDE.md` (symlink) |
+| Skills | `skills/<name>/`, listed in `packages.json` | `~/.claude/skills` (symlinks) |
+| Plugins | `packages.json` | `claude plugin install` |
 | Claude settings | `claude/settings.shared.json` | merged into `~/.claude/settings.json` |
-| Codex settings | `codex/config.shared.toml` | MCP server via `codex mcp add`; `[desktop]` keys are compared, not written |
 
-`packages.json` says which skills and plugins each agent gets:
+`packages.json` says which skills and plugins Claude Code gets:
 
 ```json
 {
-  "claude": { "skills": ["swiftui-pro"], "plugins": [{ "id": "swift-lsp@claude-plugins-official", "repo": "anthropics/claude-plugins-official", "cleanup": [] }] },
-  "codex":  { "skills": ["swiftui-pro"], "plugins": [{ "id": "github@openai-curated-remote", "cleanup": [] }] }
+  "claude": { "skills": ["swiftui-pro"], "plugins": [{ "id": "swift-lsp@claude-plugins-official", "repo": "anthropics/claude-plugins-official", "cleanup": [] }] }
 }
 ```
 
-- A skill has one copy in `skills/`. Listing it for both agents creates two
-  symlinks to that copy, not two copies. A skill listed for neither agent is
-  not linked, and the plan warns about it.
+- A skill in `skills/` that `packages.json` does not list is not linked, and
+  the plan warns about it.
 - `repo` is the GitHub repo of the plugin's marketplace, added when it is not
-  configured yet. Plugins from marketplaces the Codex app provides need none.
-- Only plugins in `packages.json` are managed. Plugins the Codex app bundles or
-  installs by default, and anything you installed yourself, are left alone, as
-  are plugins you turned off.
-- A plugin that fails to install (for example before `codex login`) is reported
-  and retried on the next run; the rest of the setup continues.
+  configured yet. Plugins from `claude-plugins-official` need none.
+- Only plugins in `packages.json` are managed. Anything you installed yourself
+  is left alone, as are plugins you turned off.
+- A plugin that fails to install is reported and retried on the next run; the
+  rest of the setup continues.
 
-Everything else stays local: model choice, credentials, Codex hooks, and
-machine-specific paths. `~/.codex/config.toml` is never edited, because the
-Codex app rewrites it.
+Everything else stays local: model choice, credentials, and machine-specific
+paths.
 
 ## Updates and removal
 
@@ -136,8 +127,8 @@ shell start.
 menvctl records what it installed in `~/.local/state/menvctl/state.json`, so an
 update can remove what the new release no longer lists:
 
-- **Skills:** a skill deleted from `skills/` or dropped from an agent's list is
-  unlinked from that agent only. New skills are linked unless this machine
+- **Skills:** a skill deleted from `skills/` or dropped from `packages.json` is
+  unlinked. New skills are linked unless this machine
   excluded them.
 - **Plugins:** uninstalled, their downloaded copy deleted, the files listed in
   their `cleanup` moved to the backup folder, and their marketplace removed
@@ -146,7 +137,7 @@ update can remove what the new release no longer lists:
   changed them locally. Local `permissions.deny` entries are always kept.
 
 Anything menvctl replaces or removes goes to `~/.menvctl-backup/<timestamp>/`,
-outside the agent directories so a backup is never loaded as a skill.
+outside `~/.claude` so a backup is never loaded as a skill.
 
 `update` refuses to run with uncommitted changes or unpushed commits. When the
 checkout is already on the release commit, as on the machine that just tagged
@@ -163,8 +154,8 @@ the plan puts the previous checkout back.
      installed with the plugin CLI
    Track it? [y/n] y
 
-   Codex skill hatch-pet
-     found at ~/.codex/skills/hatch-pet
+   Claude skill hatch-pet
+     found at ~/.claude/skills/hatch-pet
    Track it? [y/n] n
    ```
 
@@ -177,12 +168,12 @@ the plan puts the previous checkout back.
    published until you run `menvctl release`.
 
    A captured skill's original moves to the backup folder, so the repo copy is
-   the only one. Skills a tool installed (a git checkout), turned-off plugins, and
-   plugins the Codex app bundles are never offered.
+   the only one. Skills a tool installed (a git checkout) and turned-off plugins are
+   never offered.
 2. When you add a plugin that writes its own files, list them in its
    `cleanup`. Machines remove the paths recorded when they installed the plugin,
    since a later manifest no longer lists it. Cleanup paths must be under
-   `~/.claude/` or `~/.codex/`; others are skipped.
+   `~/.claude/`; others are skipped.
 3. Release notes: you may write a `## [X.Y.Z]` section in `CHANGELOG.md`
    yourself. If there is none, release writes it from what changed since the
    last published version:
@@ -240,29 +231,28 @@ CI runs the same sandbox check on every push, pull request, and release tag.
 
 ## My workflow
 
-The rules and settings in this repo set up a split between the two agents:
+The rules in this repo split implementation and review between different models:
 
 | Stage | Agent | How |
 |---|---|---|
 | Planning | Claude Code | Issue or planning document |
 | Implementation | Claude Code | [pstack](https://github.com/cursor/plugins) skills such as `/pstack:poteto-mode` |
-| Review | Codex | Runs right after implementation, read-only; findings wait for the developer |
+| Review | Antigravity (`gemini-4-neon`) | Runs right after implementation, read-only; findings wait for the developer |
 | Report | Claude Code | `result-brief`, rendered in the conversation |
 
 The model that implements a change never reviews it.
 
 ## Skills
 
-| Skill | Purpose | Claude Code | Codex |
-|---|---|---|---|
-| `swift-conventions` | Personal Swift and SwiftUI conventions | ✓ | ✓ |
-| `swiftui-pro`, `swift-concurrency-pro`, `swift-testing-pro` | Customized versions of Paul Hudson's agent skills | ✓ | ✓ |
-| `liquid-glass` | Apple Liquid Glass controls and navigation | ✓ | ✓ |
-| `unslop` | Product-specific UI audit and refinement; invoke `/unslop` | ✓ | |
-| `result-brief` | Result briefs rendered in the conversation: intent vs. applied changes, reviewer-checked before/after diagrams, verification, and a user checklist | ✓ | ✓ |
+| Skill | Purpose |
+|---|---|
+| `swift-conventions` | Personal Swift and SwiftUI conventions |
+| `swiftui-pro`, `swift-concurrency-pro`, `swift-testing-pro` | Customized versions of Paul Hudson's agent skills |
+| `liquid-glass` | Apple Liquid Glass controls and navigation |
+| `mac-app-release` | Sparkle auto-updates and tag-triggered GitHub Actions releases for Mac apps outside the App Store |
+| `unslop` | Product-specific UI audit and refinement; invoke `/unslop` |
+| `result-brief` | Result briefs rendered in the conversation: intent vs. applied changes, reviewer-checked before/after diagrams, verification, and a user checklist |
 
-Claude Code implements and Codex reviews against the same rules, so the shared
-convention and review skills go to both. `unslop` is assigned to Claude Code only.
 Implementation skills come from the pstack plugin, not from this repo.
 
 ## Tests
@@ -273,7 +263,7 @@ tests/install-test.sh
 
 Publishes v1.0.0, v1.1.0, and a prerelease tag from a copy of the repo into a
 temporary origin, then installs, updates, and reconfigures with macOS's bash
-3.2, a temporary `HOME`, and stubbed `claude` and `codex` CLIs.
+3.2, a temporary `HOME`, and a stubbed `claude` CLI.
 
 ## License
 
