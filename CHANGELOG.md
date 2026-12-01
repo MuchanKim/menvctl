@@ -6,6 +6,8 @@ and releases are `vX.Y.Z` tags.
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-02
+
 ### Changed
 
 - `result-brief`: the brief is a self-contained HTML page again, opened in the
