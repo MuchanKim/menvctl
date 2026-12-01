@@ -238,7 +238,7 @@ The rules in this repo split implementation and review between different models:
 | Planning | Claude Code | Issue or planning document |
 | Implementation | Claude Code | [pstack](https://github.com/cursor/plugins) skills such as `/pstack:poteto-mode` |
 | Review | Antigravity (`gemini-4-neon`) | Runs right after implementation, read-only; findings wait for the developer |
-| Report | Claude Code | `result-brief`, rendered in the conversation |
+| Report | Claude Code | `result-brief`, a self-contained HTML page opened in the browser |
 
 The model that implements a change never reviews it.
 
@@ -251,7 +251,7 @@ The model that implements a change never reviews it.
 | `liquid-glass` | Apple Liquid Glass controls and navigation |
 | `mac-app-release` | Sparkle auto-updates and tag-triggered GitHub Actions releases for Mac apps outside the App Store |
 | `unslop` | Product-specific UI audit and refinement; invoke `/unslop` |
-| `result-brief` | Result briefs rendered in the conversation: intent vs. applied changes, reviewer-checked before/after diagrams, verification, and a user checklist |
+| `result-brief` | Result briefs as one self-contained HTML page with a fixed stylesheet: intent vs. applied changes, reviewer-checked before/after diagrams, verification, and a user checklist |
 
 Implementation skills come from the pstack plugin, not from this repo.
 

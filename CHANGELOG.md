@@ -6,6 +6,15 @@ and releases are `vX.Y.Z` tags.
 
 ## [Unreleased]
 
+### Changed
+
+- `result-brief`: the brief is a self-contained HTML page again, opened in the
+  browser with `open`; the chat reply keeps only the conclusion, pending
+  decisions and the page path (CLAUDE.md says the same). One stylesheet,
+  `assets/brief.css`, fixes the layout, status pills, diagram classes and
+  light and dark themes. Unlike v1.3, there is no builder, template, required
+  build checks or tests: the agent writes the HTML and copies the stylesheet.
+
 ## [1.7.0] - 2026-11-28
 
 ### Changed

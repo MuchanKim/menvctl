@@ -1,0 +1,101 @@
+/* result-brief: paste this whole file into the brief's <style>. Classes are listed in SKILL.md. */
+:root {
+  --bg: #f6f7f9; --surface: #ffffff; --surface-2: #f2f4f7; --fg: #161a22; --muted: #5b6475;
+  --line: #e4e7ec; --line-strong: #cfd4dc;
+  --accent: #2557d6; --accent-soft: #e9effd;
+  --bad: #c03a2b; --bad-soft: #fdeceb;
+  --good: #1d7a48; --good-soft: #e5f4ec;
+  --warn: #946200; --warn-soft: #fff3d9;
+  --radius: 10px;
+  --font-body: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", sans-serif;
+  --font-mono: "SF Mono", ui-monospace, Menlo, "D2Coding", monospace;
+  color-scheme: light;
+}
+/* screen only: printing and PDF export always use the light colors */
+@media screen and (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0e1116; --surface: #161b22; --surface-2: #1c222b; --fg: #e6e9ee; --muted: #9aa3b2;
+    --line: #262d38; --line-strong: #353e4b;
+    --accent: #7ea6f7; --accent-soft: #1b2a45;
+    --bad: #f08b78; --bad-soft: #3a1f1b;
+    --good: #6dc690; --good-soft: #17301f;
+    --warn: #e3b351; --warn-soft: #362a12;
+    color-scheme: dark;
+  }
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.65 var(--font-body); -webkit-font-smoothing: antialiased; }
+main { max-width: 980px; margin: 0 auto; padding: 40px 32px 96px; display: grid; gap: 56px; }
+@media (max-width: 720px) { main { padding: 24px 16px 64px; gap: 40px; } }
+a { color: var(--accent); }
+h1, h2, h3 { margin: 0; line-height: 1.3; }
+h1 { font-size: clamp(24px, 3.2vw, 32px); letter-spacing: -0.02em; }
+h2 { font-size: 21px; }
+h3 { font-size: 15px; }
+p, ul, ol { margin: 0; }
+ul, ol { padding-left: 20px; }
+li + li { margin-top: 4px; }
+code { font: 0.86em var(--font-mono); background: var(--surface-2); border: 1px solid var(--line); padding: 0 5px; border-radius: 5px; overflow-wrap: anywhere; }
+pre { margin: 0; font: 12.5px/1.6 var(--font-mono); background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+pre code { background: none; border: 0; padding: 0; font-size: inherit; }
+section { display: grid; gap: 16px; align-content: start; }
+main > *, section > *, figure > *, .compare > *, .bluf > *, .finding > * { min-width: 0; }
+p, li, td, blockquote, .line, .verdict, .opinion { overflow-wrap: anywhere; }
+
+/* Header and 0. 결론 share the first section */
+.meta { color: var(--muted); font-size: 13px; display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: -8px; }
+.bluf { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: var(--radius); padding: 16px 20px; display: grid; gap: 10px; }
+.bluf .line { font-size: 16.5px; font-weight: 650; }
+
+/* Tables (sections 1, 3, 4) */
+.table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+th, td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--line); vertical-align: top; word-break: keep-all; }
+th { font-size: 12px; font-weight: 650; color: var(--muted); background: var(--surface-2); white-space: nowrap; }
+tr:last-child td { border-bottom: 0; }
+td:not(:first-child):has(code, pre) { min-width: 11em; }
+td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* Status pills: 적용·통과 → ok, 부분 적용·결정 대기 → warn, 미적용·실패 → bad, 변경됨 → changed, 미실행 → skip */
+.pill { display: inline-block; font-size: 11.5px; font-weight: 650; padding: 3px 8px; border-radius: 99px; white-space: nowrap; }
+.pill.ok { background: var(--good-soft); color: var(--good); }
+.pill.warn { background: var(--warn-soft); color: var(--warn); }
+.pill.bad { background: var(--bad-soft); color: var(--bad); }
+.pill.changed { background: var(--accent-soft); color: var(--accent); }
+.pill.skip { background: var(--surface-2); color: var(--muted); border: 1px solid var(--line); }
+
+/* 2. Diagrams: inline <svg class="dg">; before and after stacked so wide diagrams keep readable text */
+.compare { display: grid; gap: 12px; }
+figure { margin: 0; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; display: grid; gap: 10px; }
+figure > h3 { font-size: 13px; color: var(--muted); }
+figure .scroll { overflow-x: auto; }
+figure svg { display: block; width: 100%; min-width: 640px; height: auto; }
+.dg text { fill: var(--fg); font: 13px var(--font-body); }
+.dg text.sub { fill: var(--muted); font-size: 12px; }
+.dg text.mono { font: 12px var(--font-mono); }
+.dg .box { fill: var(--surface); stroke: var(--line-strong); stroke-width: 1.2; }
+.dg .box.new { fill: var(--good-soft); stroke: var(--good); }
+.dg .box.changed { fill: var(--accent-soft); stroke: var(--accent); }
+.dg .box.removed { fill: var(--bad-soft); stroke: var(--bad); stroke-dasharray: 5 3; }
+.dg .edge { fill: none; stroke: var(--muted); stroke-width: 1.4; }
+.dg .edge.hl { stroke: var(--accent); stroke-width: 1.8; }
+.dg .edge.back { stroke-dasharray: 5 4; }
+.dg .life { stroke: var(--line-strong); stroke-dasharray: 3 4; }
+.dg .head { fill: var(--muted); }
+.dg .head.hl { fill: var(--accent); }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12.5px; color: var(--muted); }
+.legend span::before { content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 6px; vertical-align: -2px; border-radius: 3px; border: 1.2px solid var(--line-strong); background: var(--surface); }
+.legend .new::before { background: var(--good-soft); border-color: var(--good); }
+.legend .changed::before { background: var(--accent-soft); border-color: var(--accent); }
+.legend .removed::before { background: var(--bad-soft); border-color: var(--bad); border-style: dashed; }
+.verdict { font-size: 13px; border-left: 3px solid var(--line-strong); padding-left: 10px; }
+
+/* 3. One .finding per reviewer finding: verbatim <blockquote>, then .opinion */
+.finding { display: grid; gap: 6px; }
+blockquote { margin: 0; padding: 10px 14px; border-left: 3px solid var(--warn); background: var(--warn-soft); border-radius: 0 8px 8px 0; }
+.opinion { font-size: 13.5px; color: var(--muted); }
+
+blockquote .pill.warn { background: var(--surface); }
+
+@media print { body { background: #fff; } main { padding: 0; } figure svg { min-width: 0; } }

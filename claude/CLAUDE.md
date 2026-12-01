@@ -34,7 +34,7 @@ More specific project instructions take precedence.
 - 구현과 리뷰는 한 묶음이다. 검증이 끝나면 묻지 않고 교차 리뷰를 실행한다. 한 줄 수정과 질문은 예외다.
 - 교차 리뷰: T3 Code에서는 `delegate_task`로 Antigravity에 읽기 전용 리뷰를 맡긴다. T3 Code 밖에서는 `agy --mode plan --sandbox --model gemini-4-neon --effort xhigh -p "<지시>"`로 같은 지시를 보낸다. `--mode plan`은 쓰기를 막지 않으므로 지시에 파일 수정 금지를 적는다. 모델은 `gemini-4-neon`, thinking level은 `xhigh`로 고정한다.
 - 리뷰 지적으로 코드를 고치지 않는다. 브리프에 결정 대기로 올리고 개발자의 피드백을 기다린다.
-- 작업이 끝나면 개발자가 보는 것은 브리프다. 채팅 답변은 결론 한 줄과 결정할 사항만 쓴다.
+- 작업이 끝나면 개발자가 보는 것은 브리프다. 채팅 답변은 결론, 결정할 사항, 브리프 경로만 쓴다.
 
 ## pstack
 
