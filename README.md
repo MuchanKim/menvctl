@@ -4,12 +4,12 @@
 [![release](https://img.shields.io/github/v/tag/MuchanKim/menvctl?sort=semver&label=release)](https://github.com/MuchanKim/menvctl/tags)
 [![license](https://img.shields.io/github/license/MuchanKim/menvctl)](LICENSE)
 ![platform](https://img.shields.io/badge/platform-macOS-lightgrey?logo=apple)
-![agent](https://img.shields.io/badge/agent-Claude%20Code-blueviolet)
+![agents](https://img.shields.io/badge/agents-Claude%20Code%20%2B%20Antigravity-blueviolet)
 
-My AI coding agent environment as code. One command sets up Claude Code on a
-new Mac — global rules, skills, plugins, and shared settings — and
-`menvctl update` keeps every machine on the latest release, including removing
-what a release dropped.
+My AI coding agent environment as code. One command sets up Claude Code and
+Antigravity skills on a new Mac — global rules, per-agent skills, plugins, and
+shared settings — and `menvctl update` keeps every machine on the latest
+release, including removing what a release dropped.
 
 > This is a personal setup. Fork it and replace the rules, skills, and plugins
 > with your own; the installer does not depend on what they contain.
@@ -19,6 +19,7 @@ what a release dropped.
 - macOS (the system bash 3.2 is enough)
 - `git` and `jq` (both ship with macOS and the Command Line Tools)
 - [Claude Code](https://claude.com/claude-code) — menvctl can install it if missing
+- Antigravity CLI (`agy`) — required for cross-reviews (`gemini-4-neon`)
 
 ## Quick start
 
@@ -28,14 +29,16 @@ git clone https://github.com/MuchanKim/menvctl.git ~/menvctl
 ```
 
 The first run asks whether to set up Claude Code, link the global rules,
-apply shared settings, and show update notices, and which skills to link. It
-then prints a plan and asks once before changing anything:
+apply shared settings, sync Antigravity skills, and show update notices, and
+which skills to link. It then prints a plan and asks once before changing
+anything:
 
 ```text
 Plan for v1.0.0:
   link   ~/.claude/CLAUDE.md
-  + skill swiftui-pro
+  + Claude skill swiftui-pro
   + plugin swift-lsp@claude-plugins-official
+  + Antigravity skill review-change
   ~ merge ~/.claude/settings.json
   + update notice in ~/.zshrc
 Apply this plan? [y/n]
@@ -70,7 +73,7 @@ one Mac only use `menvctl --reconfigure` and are never published.
 |---|---|
 | Set up a new Mac | `git clone https://github.com/MuchanKim/menvctl.git ~/menvctl && ~/menvctl/menvctl` |
 | Get the latest release | `menvctl update` (a new shell tells you when one is out) |
-| Add a skill for every Mac | Put it in `skills/<name>/`, list it under `claude.skills` in `packages.json`, then release |
+| Add a skill for every Mac | Put it in `skills/<name>/`, list it under `claude.skills` and/or `antigravity.skills` in `packages.json`, then release |
 | Add a plugin for every Mac | Add `{ "id": "name@marketplace", "repo": "owner/repo", "cleanup": [] }` under `claude.plugins`, then release |
 | Keep something I installed by hand on every Mac | `menvctl capture`, then release |
 | Remove a skill or plugin from every Mac | Delete it from `packages.json` (and `skills/`), then release; `update` uninstalls it everywhere |
@@ -87,15 +90,17 @@ Not managed, so set by hand on each Mac: model choice and credentials.
 | What | Source in this repo | Installed to |
 |---|---|---|
 | Global rules | `claude/CLAUDE.md` | `~/.claude/CLAUDE.md` (symlink) |
-| Skills | `skills/<name>/`, listed in `packages.json` | `~/.claude/skills` (symlinks) |
+| Claude skills | `skills/<name>/`, listed in `packages.json` | `~/.claude/skills` (symlinks) |
+| Antigravity skills | `skills/<name>/`, listed in `packages.json` | `~/.agents/skills` (symlinks) |
 | Plugins | `packages.json` | `claude plugin install` |
 | Claude settings | `claude/settings.shared.json` | merged into `~/.claude/settings.json` |
 
-`packages.json` says which skills and plugins Claude Code gets:
+`packages.json` says which skills and plugins each agent gets:
 
 ```json
 {
-  "claude": { "skills": ["swiftui-pro"], "plugins": [{ "id": "swift-lsp@claude-plugins-official", "repo": "anthropics/claude-plugins-official", "cleanup": [] }] }
+  "claude": { "skills": ["swiftui-pro"], "plugins": [{ "id": "swift-lsp@claude-plugins-official", "repo": "anthropics/claude-plugins-official", "cleanup": [] }] },
+  "antigravity": { "skills": ["review-change", "swiftui-pro"] }
 }
 ```
 
@@ -246,12 +251,13 @@ The model that implements a change never reviews it.
 
 | Skill | Purpose |
 |---|---|
-| `swift-conventions` | Personal Swift and SwiftUI conventions |
+| `swift-conventions` | Personal Swift naming, ownership boundary, Why/Invariant comment, and design conventions |
 | `swiftui-pro`, `swift-concurrency-pro`, `swift-testing-pro` | Customized versions of Paul Hudson's agent skills |
 | `liquid-glass` | Apple Liquid Glass controls and navigation |
+| `review-change` | Read-only cross-review criteria for Antigravity: verdict, severity-tagged findings, test integrity, and SVG `data-ref` checks |
 | `mac-app-release` | Sparkle auto-updates and tag-triggered GitHub Actions releases for Mac apps outside the App Store |
 | `unslop` | Product-specific UI audit and refinement; invoke `/unslop` |
-| `result-brief` | Result briefs as one self-contained HTML page with a fixed stylesheet: intent vs. applied changes, reviewer-checked before/after diagrams, verification, and a user checklist |
+| `result-brief` | Result briefs as one self-contained HTML page with a fixed stylesheet: intent vs. applied changes, `git diff --stat`, reviewer-checked before/after diagrams, verification, and a user checklist |
 
 Implementation skills come from the pstack plugin, not from this repo.
 

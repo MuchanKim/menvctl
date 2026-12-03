@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# menvctl: installs, updates, and reports updates for the Claude Code setup in
-# this repository. Stays bash 3.2 compatible because that is what macOS ships.
+# menvctl: installs, updates, and reports updates for the Claude Code and
+# Antigravity setup in this repository. Stays bash 3.2 compatible because that
+# is what macOS ships.
 
 set -euo pipefail
 
@@ -37,7 +38,7 @@ Usage: menvctl [--yes] [--reconfigure]
 
 (no command)   Set up this Mac from this checkout. The first run asks what to
                install; later runs reuse those answers.
---reconfigure  Ask the setup questions again (Claude Code, skills, update notice).
+--reconfigure  Ask the setup questions again (Claude Code, Antigravity, skills, update notice).
 update         Get the latest published version and apply it. Skills, plugins,
                and settings it dropped are removed from this Mac.
 check          Print a notice when a newer version is published (run from ~/.zshrc).
@@ -197,7 +198,7 @@ check_update() {
 
   if [[ ! -f "$cache" || -n "$(find "$cache" -mtime +0 2>/dev/null)" ]]; then
     # Refresh in the background so a shell start never waits on the network.
-    (remote_release >"$cache.tmp" && mv "$cache.tmp" "$cache") </dev/null >/dev/null 2>&1 &
+    (tmp="$cache.tmp.$$"; remote_release >"$tmp" && mv "$tmp" "$cache"; rm -f "$tmp") </dev/null >/dev/null 2>&1 &
   fi
 
   latest="$(cat "$cache" 2>/dev/null || true)"
@@ -279,7 +280,7 @@ update() {
 
 # --- choices -----------------------------------------------------------------
 
-USE_CLAUDE=0 DO_RULES=0 DO_SETTINGS=0 DO_NOTICE=0 DO_TOOLS=0
+USE_CLAUDE=0 DO_RULES=0 DO_SETTINGS=0 USE_ANTIGRAVITY=0 DO_NOTICE=0 DO_TOOLS=0
 
 SKILLS=()
 SELECTED=()
@@ -336,6 +337,9 @@ load_choices() {
   USE_CLAUDE="$(state_get .choices.claude)"
   DO_RULES="$(state_get .choices.rules)"
   DO_SETTINGS="$(state_get .choices.settings)"
+  USE_ANTIGRAVITY="$(state_get .choices.antigravity)"
+  # Upgrading from a release without Antigravity support enables it by default.
+  [[ -n "$USE_ANTIGRAVITY" ]] || USE_ANTIGRAVITY=1
   DO_NOTICE="$(state_get .choices.notice)"
   excluded="$(state_get '.choices.excluded_skills[]?')"
   for i in "${!SKILLS[@]}"; do
@@ -349,6 +353,7 @@ ask_choices() {
   if ask_yn "Set up Claude Code?" y; then USE_CLAUDE=1; else USE_CLAUDE=0; fi
   if ask_yn "Link global rules (CLAUDE.md)?" y; then DO_RULES=1; else DO_RULES=0; fi
   if ask_yn "Apply shared settings (merge Claude settings.json)?" y; then DO_SETTINGS=1; else DO_SETTINGS=0; fi
+  if ask_yn "Set up Antigravity skills (~/.agents/skills)?" y; then USE_ANTIGRAVITY=1; else USE_ANTIGRAVITY=0; fi
   if ask_yn "Show a notice in new shells when an update is released?" y; then DO_NOTICE=1; else DO_NOTICE=0; fi
   choose_skills
   if [[ "$USE_CLAUDE" != 1 ]] || have claude; then
@@ -362,11 +367,11 @@ ask_choices() {
 
 # --- skills ------------------------------------------------------------------
 
-# claude_skills: skills to link: listed in packages.json, present under skills/,
-# and not excluded on this machine.
-claude_skills() {
-  local listed name
-  listed="$(jq -r '.claude.skills[]?' "$MANIFEST")"
+# agent_skills <agent>: skills to link for that agent: listed in packages.json,
+# present under skills/, and not excluded on this machine.
+agent_skills() {
+  local agent="$1" listed name
+  listed="$(jq -r --arg a "$agent" '.[$a].skills[]?' "$MANIFEST")"
   for name in $(skills_with 1); do
     if grep -qxF "$name" <<<"$listed"; then
       printf '%s\n' "$name"
@@ -378,7 +383,7 @@ claude_skills() {
 skill_warnings() {
   local present listed name
   present="$(skills_with 1; skills_with 0)"
-  listed="$(jq -r '.claude.skills[]?' "$MANIFEST")"
+  listed="$(jq -r '(.claude.skills[]?, .antigravity.skills[]?)' "$MANIFEST" | sort -u)"
   for name in $(lines_minus "$present" "$listed"); do
     printf '  ! skills/%s is not listed in packages.json; not linked\n' "$name"
   done
@@ -600,25 +605,52 @@ remove_notice() {
 
 # --- capture -----------------------------------------------------------------
 
-SKILLS_DIR="$HOME/.claude/skills"
+CLAUDE_SKILLS_DIR="$HOME/.claude/skills"
+ANTIGRAVITY_SKILLS_DIR="$HOME/.agents/skills"
 
-# capture_candidates: tab-separated "kind name source found" lines for skills and
-# plugins installed here that packages.json does not track. Skipped: links into
-# this repo, skills a tool installed (a .git is a tool checkout), and turned-off plugins.
-capture_candidates() {
-  local path name target list managed id repo repo_phys
-  # Physical paths on both sides: a resolved link reads /private/var where $HOME may say /var.
-  repo_phys="$(cd -P -- "$REPO_DIR" && pwd)"
-  managed="$(jq -r '.claude.skills[]?' "$MANIFEST")"
-  for path in "$SKILLS_DIR"/*; do
+agent_skills_dir() {
+  case "$1" in
+    claude) printf '%s' "$CLAUDE_SKILLS_DIR" ;;
+    antigravity) printf '%s' "$ANTIGRAVITY_SKILLS_DIR" ;;
+  esac
+}
+
+agent_label() {
+  case "$1" in
+    claude) printf 'Claude' ;;
+    antigravity) printf 'Antigravity' ;;
+  esac
+}
+
+# scan_skill_candidates <agent> <skills dir> <repo physical path>
+scan_skill_candidates() {
+  local agent="$1" dir="$2" repo_phys="$3" managed path name target
+  managed="$(jq -r --arg a "$agent" '.[$a].skills[]?' "$MANIFEST")"
+  for path in "$dir"/*; do
     name="$(basename -- "$path")"
     target="$(cd -P -- "$path" 2>/dev/null && pwd || true)"
     [[ -n "$target" && -f "$target/SKILL.md" ]] || continue
     case "$target" in "$repo_phys"/*) continue ;; esac
     [[ -e "$target/.git" ]] && continue
     grep -qxF "$name" <<<"$managed" && continue
-    printf 'skill\t%s\t%s\t%s\n' "$name" "$target" "$path"
+    printf '%s\tskill\t%s\t%s\t%s\n' "$agent" "$name" "$target" "$path"
   done
+}
+
+# capture_candidates: tab-separated "agent kind name source found" lines for skills
+# and plugins installed here that packages.json does not track. Skipped: links into
+# this repo, skills a tool installed (a .git is a tool checkout), and turned-off plugins.
+capture_candidates() {
+  local list managed id repo repo_phys claude_phys agents_phys
+  # Physical paths on both sides: a resolved link reads /private/var where $HOME may say /var.
+  repo_phys="$(cd -P -- "$REPO_DIR" && pwd)"
+  scan_skill_candidates claude "$CLAUDE_SKILLS_DIR" "$repo_phys"
+
+  claude_phys="$(cd -P -- "$CLAUDE_SKILLS_DIR" 2>/dev/null && pwd || true)"
+  agents_phys="$(cd -P -- "$ANTIGRAVITY_SKILLS_DIR" 2>/dev/null && pwd || true)"
+  if [[ -n "$agents_phys" && "$agents_phys" != "$claude_phys" ]]; then
+    scan_skill_candidates antigravity "$ANTIGRAVITY_SKILLS_DIR" "$repo_phys"
+  fi
 
   if have claude && list="$(claude plugin list --json)"; then
     managed="$(jq -r '.claude.plugins[]?.id' "$MANIFEST")"
@@ -626,7 +658,7 @@ capture_candidates() {
       grep -qxF "$id" <<<"$managed" && continue
       repo="$(claude plugin marketplace list --json |
         jq -r --arg m "${id#*@}" '.[] | select(.name == $m and .source == "github") | .repo // empty')"
-      printf 'plugin\t%s\t%s\n' "$id" "$repo"
+      printf 'claude\tplugin\t%s\t%s\n' "$id" "$repo"
     done
   fi
   return 0
@@ -636,17 +668,19 @@ manifest_update() {
   jq "$@" "$MANIFEST" >"$MANIFEST.tmp" && mv "$MANIFEST.tmp" "$MANIFEST"
 }
 
-# The repo copy becomes the source, so Claude must not also load the old one:
-# the entry found in ~/.claude/skills (a folder or a link) moves to the backup,
-# and so does a link's target when it sits in ~/.claude/skills too.
+# The repo copy becomes the source, so the agent must not also load the old one:
+# the entry found in the agent's skills dir (a folder or a link) moves to the backup,
+# and so does a link's target when it sits in that skills dir too.
 # A target elsewhere (your own project) is left alone.
 # Fails, changing nothing, when skills/<name> already holds a different skill.
 capture_skill() {
-  local name="$1" source="$2" found="$3" dir
+  local agent="$1" name="$2" source="$3" found="$4" skills_dir dir label
+  skills_dir="$(agent_skills_dir "$agent")"
+  label="$(agent_label "$agent")"
   if [[ -e "$REPO_DIR/skills/$name" ]]; then
     if ! diff -rq "$source" "$REPO_DIR/skills/$name" >/dev/null 2>&1; then
-      printf 'Skipped Claude skill %s: skills/%s already holds a different skill. Rename one and capture again.\n' \
-        "$name" "$name" >&2
+      printf 'Skipped %s skill %s: skills/%s already holds a different skill. Rename one and capture again.\n' \
+        "$label" "$name" "$name" >&2
       return 1
     fi
   else
@@ -654,14 +688,14 @@ capture_skill() {
     cp -R "$source" "$REPO_DIR/skills/$name"
     printf 'Copied: %s -> skills/%s\n' "$source" "$name"
   fi
-  manifest_update --arg n "$name" '.claude.skills = ((.claude.skills // []) + [$n] | unique)'
+  manifest_update --arg a "$agent" --arg n "$name" '.[$a].skills = ((.[$a].skills // []) + [$n] | unique)'
   if [[ -e "$found" || -L "$found" ]]; then
     move_to_backup "$found"
   fi
   # $source is a physical path; compare against the physical skills directory.
-  dir="$(cd -P -- "$SKILLS_DIR" 2>/dev/null && pwd || true)"
+  dir="$(cd -P -- "$skills_dir" 2>/dev/null && pwd || true)"
   if [[ -n "$dir" && "$source" == "$dir/"* && -e "$source" ]]; then
-    move_to_backup "$SKILLS_DIR/${source#"$dir"/}"
+    move_to_backup "$skills_dir/${source#"$dir"/}"
   fi
 }
 
@@ -703,7 +737,7 @@ where_found() {
 }
 
 capture() {
-  local kind name source found added=0 candidates
+  local agent kind name source found added=0 candidates
   have jq || { printf 'jq is required.\n' >&2; return 1; }
   candidates="$(capture_candidates)"
   if [[ -z "$candidates" ]]; then
@@ -713,8 +747,8 @@ capture() {
 
   capture_guide
   # Candidates come in on fd 3 so each answer is read from the keyboard.
-  while IFS=$'\t' read -r kind name source found <&3; do
-    printf 'Claude %s %s\n' "$kind" "$name"
+  while IFS=$'\t' read -r agent kind name source found <&3; do
+    printf '%s %s %s\n' "$(agent_label "$agent")" "$kind" "$name"
     where_found "$kind" "$found" "$source"
     if [[ "$ASSUME_YES" == 1 ]]; then
       printf 'Track it? [y/n] y\n'
@@ -724,7 +758,7 @@ capture() {
     fi
     printf '\n'
     if [[ "$kind" == skill ]]; then
-      capture_skill "$name" "$source" "$found" && added=$((added + 1))
+      capture_skill "$agent" "$name" "$source" "$found" && added=$((added + 1))
     else
       capture_plugin "$name" "$source"
       added=$((added + 1))
@@ -766,11 +800,13 @@ changelog_draft() {
     old="$(git -C "$REPO_DIR" show "refs/tags/$previous:packages.json" 2>/dev/null || printf '{}')"
   fi
   items="$(jq -rn --argjson old "$old" --slurpfile new "$MANIFEST" '
-    $new[0].claude as $new | $old.claude as $old
-    | (([$new.skills[]?] - [$old.skills[]?])[] | "Added\tClaude skill `\(.)`"),
-      (([$old.skills[]?] - [$new.skills[]?])[] | "Removed\tClaude skill `\(.)`"),
-      (([$new.plugins[]?.id] - [$old.plugins[]?.id])[] | "Added\tClaude plugin `\(.)`"),
-      (([$old.plugins[]?.id] - [$new.plugins[]?.id])[] | "Removed\tClaude plugin `\(.)`")')"
+    $new[0] as $new | $old as $old
+    | (([$new.claude.skills[]?] - [$old.claude.skills[]?])[] | "Added\tClaude skill `\(.)`"),
+      (([$old.claude.skills[]?] - [$new.claude.skills[]?])[] | "Removed\tClaude skill `\(.)`"),
+      (([$new.antigravity.skills[]?] - [$old.antigravity.skills[]?])[] | "Added\tAntigravity skill `\(.)`"),
+      (([$old.antigravity.skills[]?] - [$new.antigravity.skills[]?])[] | "Removed\tAntigravity skill `\(.)`"),
+      (([$new.claude.plugins[]?.id] - [$old.claude.plugins[]?.id])[] | "Added\tClaude plugin `\(.)`"),
+      (([$old.claude.plugins[]?.id] - [$new.claude.plugins[]?.id])[] | "Removed\tClaude plugin `\(.)`")')"
 
   # Other changed files; the first release has no baseline, so it lists only packages.json items.
   if [[ -n "$previous" ]]; then
@@ -999,8 +1035,8 @@ release() {
 # --- apply -------------------------------------------------------------------
 
 apply() {
-  local version claude_changes="" settings_merged="" claude_plugins="" line plugins_json settings_json
-  local codex_skills="" codex_rules=0
+  local version claude_changes="" antigravity_changes="" settings_merged="" claude_plugins="" line plugins_json settings_json
+  local agents_phys="" claude_phys="" codex_rules=0
 
   have jq || { printf 'jq is required.\n' >&2; return 1; }
   version="$(current_version)"
@@ -1017,13 +1053,16 @@ apply() {
   # Before planning, so a CLI installed here gets its plugins in this run.
   [[ "$DO_TOOLS" == 1 ]] && install_tools
 
-  claude_changes="$(skill_changes "$HOME/.claude/skills" "$([[ "$USE_CLAUDE" == 1 ]] && claude_skills)")"
-  # Releases before Codex support was dropped linked these; only links into this repo are touched.
-  # shortcut: kept for Macs still on an older release, delete once every Mac has updated.
-  # Skipped when ~/.agents/skills is ~/.claude/skills under another name: those links are Claude's.
-  if [[ "$(cd -P -- "$HOME/.agents/skills" 2>/dev/null && pwd || true)" != "$(cd -P -- "$HOME/.claude/skills" 2>/dev/null && pwd || true)" ]]; then
-    codex_skills="$(skill_changes "$HOME/.agents/skills" "")"
+  claude_changes="$(skill_changes "$HOME/.claude/skills" "$([[ "$USE_CLAUDE" == 1 ]] && agent_skills claude)")"
+  # Skipped when ~/.agents/skills points to ~/.claude/skills so Claude-only links are not touched.
+  agents_phys="$(cd -P -- "$HOME/.agents/skills" 2>/dev/null && pwd || true)"
+  claude_phys="$(cd -P -- "$HOME/.claude/skills" 2>/dev/null && pwd || true)"
+  if [[ -z "$agents_phys" || "$agents_phys" != "$claude_phys" ]]; then
+    antigravity_changes="$(skill_changes "$HOME/.agents/skills" "$([[ "$USE_ANTIGRAVITY" == 1 ]] && agent_skills antigravity)")"
+  else
+    printf 'Skipping ~/.agents/skills: it points to ~/.claude/skills.\n'
   fi
+  # Releases before Codex support was dropped linked this; kept until every Mac has updated.
   [[ "$(readlink "$HOME/.codex/AGENTS.md" 2>/dev/null || true)" == "$REPO_DIR/codex/AGENTS.md" ]] && codex_rules=1
 
   if [[ "$USE_CLAUDE" == 1 && "$DO_SETTINGS" == 1 ]]; then
@@ -1040,15 +1079,18 @@ apply() {
   elif [[ "$USE_CLAUDE" == 1 ]]; then
     printf 'claude not found; Claude plugin changes are skipped until it is installed.\n'
   fi
+  if [[ "$USE_ANTIGRAVITY" == 1 ]] && ! have agy; then
+    printf 'agy not found; install Antigravity CLI for cross-reviews.\n'
+  fi
 
   printf '\nPlan for %s:\n' "$version"
   if [[ "$(readlink "$BIN_LINK" 2>/dev/null || true)" != "$REPO_DIR/menvctl" ]]; then
     printf '  link   ~/.local/bin/menvctl\n'
   fi
   [[ "$USE_CLAUDE" == 1 && "$DO_RULES" == 1 ]] && printf '  link   ~/.claude/CLAUDE.md\n'
-  while read -r line; do [[ -n "$line" ]] && printf '  %s skill %s\n' "${line%% *}" "${line#* }"; done <<<"$claude_changes"
+  while read -r line; do [[ -n "$line" ]] && printf '  %s Claude skill %s\n' "${line%% *}" "${line#* }"; done <<<"$claude_changes"
   print_plugin_plan "$claude_plugins"
-  while read -r line; do [[ -n "$line" ]] && printf '  - Codex skill link %s\n' "${line#* }"; done <<<"$codex_skills"
+  while read -r line; do [[ -n "$line" ]] && printf '  %s Antigravity skill %s\n' "${line%% *}" "${line#* }"; done <<<"$antigravity_changes"
   [[ "$codex_rules" == 1 ]] && printf '  - Codex rules link ~/.codex/AGENTS.md\n'
   skill_warnings
   [[ -n "$settings_merged" ]] && printf '  ~ merge ~/.claude/settings.json\n'
@@ -1081,7 +1123,10 @@ apply() {
   apply_skill_changes "$HOME/.claude/skills" "$claude_changes"
   apply_plugin_changes "$claude_plugins"
 
-  apply_skill_changes "$HOME/.agents/skills" "$codex_skills"
+  if [[ -n "$antigravity_changes" ]]; then
+    printf '\n== Antigravity ==\n'
+    apply_skill_changes "$HOME/.agents/skills" "$antigravity_changes"
+  fi
   if [[ "$codex_rules" == 1 ]]; then
     rm "$HOME/.codex/AGENTS.md" && printf 'Unlinked: %s\n' "$HOME/.codex/AGENTS.md"
   fi
@@ -1102,11 +1147,11 @@ apply() {
   mkdir -p "$STATE_DIR"
   jq -n --arg version "$version" \
     --argjson claude "$USE_CLAUDE" --argjson rules "$DO_RULES" \
-    --argjson settings "$DO_SETTINGS" --argjson notice "$DO_NOTICE" \
+    --argjson settings "$DO_SETTINGS" --argjson antigravity "$USE_ANTIGRAVITY" --argjson notice "$DO_NOTICE" \
     --arg excluded "$(skills_with 0)" \
     --argjson plugins "$plugins_json" --argjson claude_settings "$settings_json" \
     '{version: $version,
-      choices: {claude: $claude, rules: $rules, settings: $settings, notice: $notice,
+      choices: {claude: $claude, rules: $rules, settings: $settings, antigravity: $antigravity, notice: $notice,
                 excluded_skills: ($excluded | split("\n") | map(select(. != "")))},
       plugins: $plugins, claude_settings: $claude_settings}' >"$STATE_FILE.tmp"
   # Replaced only once complete, so a failure above never leaves an empty state.

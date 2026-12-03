@@ -6,6 +6,44 @@ and releases are `vX.Y.Z` tags.
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-03
+
+### Added
+
+- Antigravity skill sync (`~/.agents/skills`): `packages.json` adds an
+  `antigravity.skills` list (`liquid-glass`, `review-change`,
+  `swift-concurrency-pro`, `swift-conventions`, `swift-testing-pro`,
+  `swiftui-pro`). `menvctl` manages these links across `apply`,
+  `--reconfigure`, `capture`, and `release`, checks for `agy`, and enables
+  Antigravity sync by default when upgrading from an earlier state file.
+- Skill `review-change` (Antigravity): read-only cross-review criteria with a
+  one-line verdict, severity-tagged findings (`[Blocking]`, `[Non-blocking]`,
+  `[Question]`), requirement and test-integrity checks, and SVG `data-ref`
+  verification.
+
+### Changed
+
+- `claude/CLAUDE.md`: aligns the workflow order with `result-brief` (draw
+  diagrams before cross-review), adds `--print-timeout 10m`, `--add-dir`, and
+  a `git status --porcelain` working-tree check around `agy`, and relaxes the
+  skip threshold to trivial/non-behavioral edits.
+- `claude/settings.shared.json`: widens `permissions.deny` patterns so
+  `git push` variants targeting `main`/`master` or using `--force`/`-f`
+  (including `-C`, extra flags, and `*:main` refspecs) are also blocked.
+- `result-brief`: adds the reviewer's one-line verdict to section 0, verbatim
+  `git diff --stat` and sensitive-area checks to section 1, an 8–10 node SVG
+  complexity cap, severity pills and evidence-backed `.opinion` rules in
+  section 3, and UI inspection targets in section 4.
+- `swift-conventions`: removes Xcode-navigation rules (`MARK Comments`,
+  `Declaration Order`) while keeping `Role Naming`, `Extensions`, and design
+  references; replaces comment rules with a Why/Invariant/Boundary policy that
+  follows project/local language first and defaults to concise English.
+
+### Fixed
+
+- `menvctl check`: uses a PID-qualified temporary file when refreshing the
+  background release cache so concurrent shells cannot collide.
+
 ## [1.8.0] - 2026-12-02
 
 ### Changed

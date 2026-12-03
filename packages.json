@@ -32,5 +32,15 @@
         "repo": "cursor/plugins"
       }
     ]
+  },
+  "antigravity": {
+    "skills": [
+      "liquid-glass",
+      "review-change",
+      "swift-concurrency-pro",
+      "swift-conventions",
+      "swift-testing-pro",
+      "swiftui-pro"
+    ]
   }
 }

@@ -1,13 +1,13 @@
 ---
 name: swift-conventions
-description: Apply personal Swift source organization, API and concurrency design, SwiftUI, and testing conventions when implementing or reviewing Swift code and tests. Use only for Swift changes; defer to more specific project instructions and existing local style.
+description: Apply personal Swift naming, ownership boundary, comment, API, concurrency, SwiftUI, and testing conventions when implementing or reviewing Swift code and tests. Use only for Swift changes; defer to more specific project instructions and existing local style.
 ---
 
 # Swift Conventions
 
-Follow the project's configured Swift language version, concurrency settings, architecture, and local style. This skill defines source organization, Swift API and concurrency design, SwiftUI design, and testing conventions; it does not select architecture or add compatibility code.
+Follow the project's configured Swift language version, concurrency settings, architecture, and local style. This skill defines naming, file/extension boundaries, comments, and design conventions; it does not select architecture or add compatibility code.
 
-Apply these conventions to declarations being added or to files the user explicitly asks to reorganize. Do not reorder otherwise untouched code solely for conformance.
+Apply these conventions to declarations being added or modified. Do not reorder or rewrite otherwise untouched code solely for conformance.
 
 ## Design References
 
@@ -20,10 +20,8 @@ Apply these conventions to declarations being added or to files the user explici
 
 ## Organization Principles
 
-- Order declarations for a reader following the type's state and behavior, rather than alphabetically or by access level.
-- Keep declarations with the same role together. Use a blank line only between meaningful groups.
-- Place a new declaration with its related group instead of appending it mechanically.
-- Prefer clear declaration order and whitespace over a `MARK` section that adds no navigation value.
+- Keep declarations with the same role together, and place a new declaration with its related group instead of appending it mechanically.
+- Prefer clear naming, cohesive types, and small scopes over section-banner comments.
 
 ## Role Naming
 
@@ -42,80 +40,14 @@ Apply these conventions to declarations being added or to files the user explici
 - If behavior needs its own state, dependencies, or task lifetime, evaluate a separate type rather than distributing a large type across extensions. Introduce it only when the current responsibility requires it.
 - Preserve initializer availability, access control, actor isolation, and protocol conformance semantics when moving declarations.
 
-## Korean Comment Style
+## Comments
 
-- Use a concise, neutral technical tone for Korean code comments.
-- Prefer a noun phrase when it conveys the full meaning, and omit the final period: `// 서버 응답과 로컬 캐시 비교`.
-- When a full explanation is necessary, use the plain declarative endings `~한다.` or `~된다.`: `// 중복 요청을 막기 위해 진행 상태를 먼저 기록한다.`
-- Do not use polite endings such as `~합니다.` or `~됩니다.`
-- Do not shorten a comment when doing so would obscure its intent, condition, or constraint.
+Write comments for **Why, Invariants, and Boundaries** — never to restate what the code already says.
 
-## MARK Comments
-
-Use `// MARK: -` only when it makes a Swift file easier to scan. Omit sections that do not improve navigation, and do not repeat the type name in a label.
-
-Allowed labels:
-
-- `// MARK: - Properties`: stored properties, state, external inputs, and derived properties.
-- `// MARK: - Callbacks`: closure properties injected into a SwiftUI `View`; not ViewModel methods, private helpers, or inline actions.
-- `// MARK: - Layout`: UI layout constants, normally grouped in a private `Layout` namespace.
-- `// MARK: - Methods`: public or internal behavior, lifecycle, and actions; never SwiftUI `body`.
-- `// MARK: - Private Methods`: private helpers for the same type, including a private extension containing them.
-- `// MARK: - Extensions`: extensions outside the primary type, especially extensions of another type.
-
-Do not use `Dependencies`, `Init`, `Derived`, `Helpers`, `State`, `UI State`, or labels containing the type name as default labels.
-
-For a SwiftUI `View`, prefer `Properties`, `Callbacks`, `body`, then `Private Methods` outside the primary declaration when needed. Keep `body` in the main declaration flow. For a ViewModel, prefer `Properties`, `Methods`, then `Private Methods` when needed.
-
-## Declaration Order
-
-Treat the following orders as the default reading flow. Keep closely related declarations together when a rigid ordering would make the code harder to understand.
-
-### SwiftUI View Properties
-
-1. SwiftUI runtime context and identity, such as `@Environment` and `@Namespace`
-2. External inputs, such as `@Bindable`, `@Binding`, and initializer-supplied values
-3. View-owned state and Observable models, such as `@State`, plus local presentation state such as `@FocusState`
-4. Derived read-only properties and bindings
-
-`@Namespace` belongs to SwiftUI runtime context and identity, not view-local presentation state.
-
-### ViewModel Properties
-
-1. Static configuration
-2. Instance identity and initial configuration
-3. Dependencies
-4. Source-of-truth state loaded from repositories, services, or stores
-5. Loading and error state
-6. Flow and UI state
-7. Derived read-only properties
-
-### Callbacks
-
-Order callbacks by the screen's user flow:
-
-1. Navigation and close actions
-2. Primary actions
-3. Selection and input actions
-4. System events
-
-### Methods
-
-Order public and internal methods by externally readable behavior:
-
-1. Lifecycle
-2. User intents and actions
-3. Mode or navigation transitions
-4. External event handlers
-5. Async side effects
-
-### Private Methods
-
-- Put helpers shared by several methods near the top.
-- Keep a helper used by one flow near that flow.
-- Put pure calculations after the flow they support when that reads naturally.
-- Keep error reporting, toast, and logging helpers near the bottom unless the call flow is clearer elsewhere.
-
-### Layout
-
-Order layout constants from broad structure to detail: container values, spacing and insets, then sizes, radii, and icons. Prefer the screen's top-to-bottom reading order when it is clearer.
+- **Language**: Follow project-level instructions or the repository's established comment language first. When unspecified, default to concise, neutral English technical prose (keep Korean-specific domain or UI terms only when translation would obscure meaning).
+- **Type summary (`///`)**: Add a 1–2 line doc comment only when the type's name and signature do not make its responsibility or ownership boundary clear. Do not add boilerplate summaries that merely restate the type name.
+- **Inline context (`//`)**: Document only non-obvious constraints that cannot be inferred from the code:
+  - Ordering or state invariants: `// Record in-flight state before await to prevent duplicate requests.`
+  - Concurrency, SwiftUI identity, or lifecycle assumptions
+  - External API/SDK workarounds and deliberate trade-offs
+- **Avoid noise and drift**: Do not add `// MARK:` banners, mechanical per-function summaries, or change-log comments. Whenever an edit makes a nearby comment inaccurate, update or remove that comment in the same change.

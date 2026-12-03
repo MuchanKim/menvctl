@@ -28,11 +28,12 @@ More specific project instructions take precedence.
 
 # 작업 흐름
 
-흐름: 기획(이슈·계획 문서) → 구현 → 검증 → 교차 리뷰 → `result-brief` → 멈추고 대기.
+흐름: 기획(이슈·계획 문서) → 구현 → 검증 → 다이어그램 작성 + 교차 리뷰 → 브리프 생성(`result-brief`) → 멈추고 대기.
 
 - 구현한 모델은 리뷰하지 않는다. Claude Code가 구현하면 Antigravity가 리뷰한다.
-- 구현과 리뷰는 한 묶음이다. 검증이 끝나면 묻지 않고 교차 리뷰를 실행한다. 한 줄 수정과 질문은 예외다.
-- 교차 리뷰: T3 Code에서는 `delegate_task`로 Antigravity에 읽기 전용 리뷰를 맡긴다. T3 Code 밖에서는 `agy --mode plan --sandbox --model gemini-4-neon --effort xhigh -p "<지시>"`로 같은 지시를 보낸다. `--mode plan`은 쓰기를 막지 않으므로 지시에 파일 수정 금지를 적는다. 모델은 `gemini-4-neon`, thinking level은 `xhigh`로 고정한다.
+- 구현과 리뷰는 한 묶음이다. 검증이 끝나면 `result-brief` 절차에 따라 다이어그램을 먼저 그린 뒤 묻지 않고 교차 리뷰를 실행한다.
+- 예외: 질문, 동작 변경 없는 문서·주석·오타 수정, 또는 5줄 내외의 자명한 국소 수정은 교차 리뷰와 브리프를 생략한다.
+- 교차 리뷰: T3 Code에서는 `delegate_task`로 Antigravity에 읽기 전용 리뷰를 맡긴다. T3 Code 밖에서는 `agy --mode plan --sandbox --model gemini-4-neon --effort xhigh --print-timeout 10m --add-dir <svg-dir> -p "<지시>"`로 같은 지시를 보낸다(다이어그램이 없으면 `--add-dir` 생략). `--mode plan`은 쓰기를 막지 않으므로 지시에 파일 수정 금지를 적고, 리뷰 전후 `git status --porcelain`으로 워킹 트리 불변을 확인한다. 모델은 `gemini-4-neon`, thinking level은 `xhigh`로 고정한다.
 - 리뷰 지적으로 코드를 고치지 않는다. 브리프에 결정 대기로 올리고 개발자의 피드백을 기다린다.
 - 작업이 끝나면 개발자가 보는 것은 브리프다. 채팅 답변은 결론, 결정할 사항, 브리프 경로만 쓴다.
 

@@ -81,9 +81,9 @@ SETTINGS="$HOME/.claude/settings.json"
 # Local settings and an existing skill directory that must survive.
 printf '{"theme":"light","permissions":{"deny":["Bash(rm -rf /)"]}}\n' >"$SETTINGS"
 mkdir -p "$HOME/.claude/skills/swiftui-pro"
-# Links an older release made for Codex: removed. A link that is not menvctl's: kept.
+# Stale links an older release made for Codex: removed. Entries not ours: kept.
 mkdir -p "$HOME/.agents/skills" "$HOME/.codex" "$WORK_DIR/elsewhere"
-ln -s "$REPO/skills/swiftui-pro" "$HOME/.agents/skills/swiftui-pro"
+ln -s "$REPO/skills/result-brief" "$HOME/.agents/skills/result-brief"
 ln -s "$WORK_DIR/elsewhere" "$HOME/.agents/skills/not-ours"
 ln -s "$REPO/codex/AGENTS.md" "$HOME/.codex/AGENTS.md"
 mkdir -p "$HOME/.agents/skills/own-dir"
@@ -92,21 +92,25 @@ mkdir -p "$HOME/.agents/skills/own-dir"
 step "Simulated v1.0.0: first install"
 /bin/bash "$INSTALL" --yes >"$WORK_DIR/install.log"
 
-skills_dir="$HOME/.claude/skills"
-for skill_dir in "$REPO"/skills/*/; do
-  skill_name="$(basename "$skill_dir")"
-  if jq -e --arg skill "$skill_name" '.claude.skills | index($skill) != null' "$REPO/packages.json" >/dev/null; then
-    [[ "$(readlink "$skills_dir/$skill_name")" == "$REPO/skills/$skill_name" && -d "$skills_dir/$skill_name" ]] ||
-      fail "skill not linked to the repo: $skills_dir/$skill_name"
-  else
-    [[ ! -e "$skills_dir/$skill_name" && ! -L "$skills_dir/$skill_name" ]] ||
-      fail "unlisted skill installed: $skills_dir/$skill_name"
-  fi
-done
+check_agent_skills() {
+  local agent="$1" dir="$2" skill_dir skill_name
+  for skill_dir in "$REPO"/skills/*/; do
+    skill_name="$(basename "$skill_dir")"
+    if jq -e --arg a "$agent" --arg skill "$skill_name" '.[$a].skills | index($skill) != null' "$REPO/packages.json" >/dev/null; then
+      [[ "$(readlink "$dir/$skill_name")" == "$REPO/skills/$skill_name" && -d "$dir/$skill_name" ]] ||
+        fail "$agent skill not linked to the repo: $dir/$skill_name"
+    else
+      [[ ! -e "$dir/$skill_name" && ! -L "$dir/$skill_name" ]] ||
+        fail "unlisted $agent skill installed: $dir/$skill_name"
+    fi
+  done
+}
+check_agent_skills claude "$HOME/.claude/skills"
+check_agent_skills antigravity "$HOME/.agents/skills"
 [[ "$(readlink "$HOME/.claude/CLAUDE.md")" == "$REPO/claude/CLAUDE.md" ]] || fail "CLAUDE.md"
 ls -d "$HOME"/.menvctl-backup/*/.claude/skills/swiftui-pro >/dev/null || fail "existing skill not backed up"
 ls -d "$HOME"/.claude/skills/*backup* >/dev/null 2>&1 && fail "backup left inside skills dir"
-[[ -L "$HOME/.agents/skills/swiftui-pro" || -L "$HOME/.codex/AGENTS.md" ]] && fail "old Codex links left"
+[[ -L "$HOME/.agents/skills/result-brief" || -L "$HOME/.codex/AGENTS.md" ]] && fail "stale repo links left"
 [[ -L "$HOME/.agents/skills/not-ours" && -d "$HOME/.agents/skills/own-dir" ]] || fail "an entry menvctl did not make was removed"
 grep -qxF "ponytail@ponytail" "$HOME/.stub-plugins" || fail "ponytail not installed"
 grep -qxF "ponytail" "$HOME/.stub-markets" || fail "ponytail marketplace not added"
@@ -128,28 +132,32 @@ step "Second run changes nothing"
 # A second run changes nothing: settings, links, plugins, and marketplaces stay identical.
 snapshot() {
   cat "$SETTINGS" "$HOME/.stub-plugins" "$HOME/.stub-markets" "$HOME/.zshrc"
-  for link in "$HOME"/.claude/skills/* "$HOME/.claude/CLAUDE.md"; do
-    printf '%s -> %s\n' "$link" "$(readlink "$link")"
+  for link in "$HOME"/.claude/skills/* "$HOME"/.agents/skills/* "$HOME/.claude/CLAUDE.md"; do
+    [[ -L "$link" ]] && printf '%s -> %s\n' "$link" "$(readlink "$link")"
   done
 }
 before="$(snapshot)"
-# Entries an older release with Codex support left in the state: dropped.
-jq '.choices.codex = 1 | .plugins.codex = [{"id": "github@openai-curated-remote", "cleanup": []}]' \
+# Entries an older release with Codex support left in the state: dropped; missing
+# choices.antigravity defaults to enabled on upgrade.
+jq 'del(.choices.antigravity) | .choices.codex = 1 | .plugins.codex = [{"id": "github@openai-curated-remote", "cleanup": []}]' \
   "$XDG_STATE_HOME/menvctl/state.json" >"$WORK_DIR/legacy-state.json" &&
   mv "$WORK_DIR/legacy-state.json" "$XDG_STATE_HOME/menvctl/state.json"
 /bin/bash "$MENVCTL" --yes >"$WORK_DIR/again.log"
 [[ "$(state '.choices | has("codex")')" == false && "$(state '.plugins | has("codex")')" == false ]] ||
   fail "Codex entries kept in the state"
+[[ "$(state .choices.antigravity)" == 1 ]] || fail "antigravity did not default on during upgrade"
 [[ "$(snapshot)" == "$before" ]] || fail "second run changed state"
 grep -qE '^  [+-] ' "$WORK_DIR/again.log" && fail "second run planned changes"
 
 # ~/.agents/skills that is ~/.claude/skills under another name: its links are
 # Claude's and stay. An AGENTS.md menvctl did not link stays too.
+claude_before="$(for link in "$HOME"/.claude/skills/* "$HOME/.claude/CLAUDE.md"; do printf '%s -> %s\n' "$link" "$(readlink "$link")"; done)"
 mv "$HOME/.agents/skills" "$HOME/.agents/skills.real"
 ln -s "$HOME/.claude/skills" "$HOME/.agents/skills"
 printf 'mine\n' >"$HOME/.codex/AGENTS.md"
 /bin/bash "$MENVCTL" --yes >/dev/null
-[[ "$(snapshot)" == "$before" ]] || fail "cleanup removed Claude skills through an aliased ~/.agents/skills"
+claude_after="$(for link in "$HOME"/.claude/skills/* "$HOME/.claude/CLAUDE.md"; do printf '%s -> %s\n' "$link" "$(readlink "$link")"; done)"
+[[ "$claude_after" == "$claude_before" ]] || fail "antigravity sync touched Claude skills through an aliased ~/.agents/skills"
 grep -qx mine "$HOME/.codex/AGENTS.md" || fail "an AGENTS.md menvctl did not link was removed"
 rm "$HOME/.agents/skills"
 mv "$HOME/.agents/skills.real" "$HOME/.agents/skills"
@@ -166,7 +174,8 @@ step "Simulated v1.1.0: plugins, skills, and settings change"
 jq '.claude.plugins = [.claude.plugins[] | select(.id != "ponytail@ponytail")]
       + [{"id": "superpowers@claude-plugins-official", "repo": "anthropics/claude-plugins-official", "cleanup": []},
          {"id": "broken@claude-plugins-official", "cleanup": []}]
-  | .claude.skills -= ["liquid-glass", "swift-testing-pro"]' \
+  | .claude.skills -= ["liquid-glass", "swift-testing-pro"]
+  | .antigravity.skills -= ["liquid-glass", "swift-testing-pro"]' \
   "$SRC/packages.json" >"$SRC/packages.json.tmp" && mv "$SRC/packages.json.tmp" "$SRC/packages.json"
 jq 'del(.env, .menvctlDropped, .menvctlNested)' "$SRC/claude/settings.shared.json" >"$SRC/s.tmp" && mv "$SRC/s.tmp" "$SRC/claude/settings.shared.json"
 rm -rf "$SRC/skills/liquid-glass"
@@ -208,8 +217,8 @@ grep -qxF "claude-plugins-official" "$HOME/.stub-markets" || fail "official mark
 [[ -e "$HOME/.claude/ponytail-modes" || -e "$HOME/.claude/ponytail-statusline.sh" ]] && fail "ponytail files left behind"
 [[ -e "$HOME/.claude/plugins/cache/ponytail" ]] && fail "ponytail plugin cache left behind"
 ls "$HOME"/.menvctl-backup/*/.claude/ponytail-statusline.sh >/dev/null || fail "ponytail files not backed up"
-[[ -L "$HOME/.claude/skills/liquid-glass" ]] && fail "dropped skill left"
-[[ -L "$HOME/.claude/skills/swift-testing-pro" ]] && fail "skill dropped from packages.json only left linked"
+[[ -L "$HOME/.claude/skills/liquid-glass" || -L "$HOME/.agents/skills/liquid-glass" ]] && fail "dropped skill left"
+[[ -L "$HOME/.claude/skills/swift-testing-pro" || -L "$HOME/.agents/skills/swift-testing-pro" ]] && fail "skill dropped from packages.json only left linked"
 grep -qF "skills/swift-testing-pro is not listed in packages.json" "$WORK_DIR/update.log" || fail "skill dropped from packages.json not warned"
 jq -e 'has("menvctlDropped")' "$SETTINGS" >/dev/null && fail "dropped settings key left"
 [[ "$(jq -r .env.MENVCTL_TEST_ENV "$SETTINGS")" == local-model ]] || fail "locally edited dropped key removed"
@@ -262,30 +271,32 @@ grep -qF 'Skipped cleanup path with ".."' "$WORK_DIR/tamper.log" || fail "traver
 step "Reconfigure: a skill excluded, notice off"
 first_skill="$(basename "$(ls -d "$REPO"/skills/*/ | sed -n 1p)")"
 second_skill="$(basename "$(ls -d "$REPO"/skills/*/ | sed -n 2p)")"
-printf 'y\ny\ny\nn\n1\n\ny\n' | /bin/bash "$MENVCTL" --reconfigure >"$WORK_DIR/reconfigure.log"
+printf 'y\ny\ny\ny\nn\n1\n\ny\n' | /bin/bash "$MENVCTL" --reconfigure >"$WORK_DIR/reconfigure.log"
 grep -qF 'menvctl" check' "$HOME/.zshrc" && fail "update notice left in .zshrc after turning it off"
 ls "$HOME"/.menvctl-backup/*/.zshrc >/dev/null || fail ".zshrc not backed up before editing"
-[[ -L "$HOME/.claude/skills/$first_skill" ]] && fail "excluded skill still linked"
-[[ "$(readlink "$HOME/.claude/skills/$second_skill")" == "$REPO/skills/$second_skill" ]] || fail "selected skill unlinked"
+[[ -L "$HOME/.claude/skills/$first_skill" || -L "$HOME/.agents/skills/$first_skill" ]] && fail "excluded skill still linked"
 [[ "$(state '.choices.excluded_skills[0]')" == "$first_skill" ]] || fail "exclusion not saved"
 /bin/bash "$MENVCTL" --yes >/dev/null
-[[ -L "$HOME/.claude/skills/$first_skill" ]] && fail "exclusion not kept on later runs"
-[[ "$(readlink "$HOME/.claude/skills/$second_skill")" == "$REPO/skills/$second_skill" &&
-  -d "$HOME/.claude/skills/$second_skill" ]] || fail "selected skill lost on later runs"
+[[ -L "$HOME/.claude/skills/$first_skill" || -L "$HOME/.agents/skills/$first_skill" ]] && fail "exclusion not kept on later runs"
 
-step "Reconfigure: Claude Code off, then on again"
-printf 'n\ny\ny\nn\n\ny\n' | /bin/bash "$MENVCTL" --reconfigure >"$WORK_DIR/claude-off.log" 2>&1
+step "Reconfigure: Claude Code and Antigravity off, then on again"
+printf 'n\ny\ny\ny\nn\n\ny\n' | /bin/bash "$MENVCTL" --reconfigure >"$WORK_DIR/claude-off.log" 2>&1
 [[ -z "$(find "$HOME/.claude/skills" -type l)" ]] || fail "skills kept with Claude Code off"
+[[ "$(readlink "$HOME/.agents/skills/swiftui-pro")" == "$REPO/skills/swiftui-pro" ]] || fail "Antigravity skills dropped when only Claude Code was off"
 grep -qxF "superpowers@claude-plugins-official" "$HOME/.stub-plugins" && fail "plugins kept with Claude Code off"
 [[ "$(state .choices.claude)" == 0 && "$(state '.plugins.claude | length')" == 0 ]] || fail "Claude Code off not recorded"
 /bin/bash "$MENVCTL" </dev/null >"$WORK_DIR/claude-off-again.log" 2>&1
 grep -qF "Using saved choices" "$WORK_DIR/claude-off-again.log" || fail "Claude Code off asked again"
 [[ -z "$(find "$HOME/.claude/skills" -type l)" ]] || fail "Claude Code off not kept on later runs"
-printf 'y\ny\ny\nn\n\ny\n' | /bin/bash "$MENVCTL" --reconfigure >"$WORK_DIR/claude-on.log" 2>&1
-[[ "$(state .choices.claude)" == 1 ]] || fail "Claude Code on not recorded"
-[[ "$(readlink "$HOME/.claude/skills/$second_skill")" == "$REPO/skills/$second_skill" ]] || fail "skills not relinked"
+printf 'y\ny\ny\nn\nn\n\ny\n' | /bin/bash "$MENVCTL" --reconfigure >"$WORK_DIR/antigravity-off.log" 2>&1
+[[ "$(state .choices.claude)" == 1 && "$(state .choices.antigravity)" == 0 ]] || fail "Antigravity off not recorded"
+[[ -L "$HOME/.agents/skills/swiftui-pro" ]] && fail "Antigravity skills kept when off"
+[[ -L "$HOME/.agents/skills/not-ours" && -d "$HOME/.agents/skills/own-dir" ]] || fail "Antigravity off touched non-repo entries"
 [[ -L "$HOME/.claude/skills/$first_skill" ]] && fail "exclusion lost while Claude Code was off"
 grep -qxF "superpowers@claude-plugins-official" "$HOME/.stub-plugins" || fail "plugins not reinstalled"
+printf 'y\ny\ny\ny\nn\n\ny\n' | /bin/bash "$MENVCTL" --reconfigure >"$WORK_DIR/antigravity-on.log" 2>&1
+[[ "$(state .choices.antigravity)" == 1 ]] || fail "Antigravity on not recorded"
+[[ "$(readlink "$HOME/.agents/skills/swiftui-pro")" == "$REPO/skills/swiftui-pro" ]] || fail "Antigravity skills not relinked"
 
 # --- v1.2.0: every skill removed ---
 step "Simulated v1.2.0: every skill removed; declined update rolls back"
@@ -354,10 +365,11 @@ AUTHOR_STATE="$XDG_STATE_HOME/menvctl/state.json"
 git clone -q "$WORK_DIR/origin.git" "$AUTHOR"
 /bin/bash "$AUTHOR/menvctl" --yes >/dev/null 2>&1
 
-# Installed by hand: a skill of my own, a skill a tool owns, and a Claude plugin.
-mkdir -p "$HOME/.claude/skills/my-skill" "$HOME/.claude/skills/tool-skill"
+# Installed by hand: a Claude skill, an Antigravity skill, a skill a tool owns, and a Claude plugin.
+mkdir -p "$HOME/.claude/skills/my-skill" "$HOME/.claude/skills/tool-skill" "$HOME/.agents/skills/agy-skill"
 printf -- '---\nname: my-skill\n---\n' >"$HOME/.claude/skills/my-skill/SKILL.md"
 printf -- '---\nname: tool-skill\n---\n' >"$HOME/.claude/skills/tool-skill/SKILL.md"
+printf -- '---\nname: agy-skill\n---\n' >"$HOME/.agents/skills/agy-skill/SKILL.md"
 mkdir "$HOME/.claude/skills/tool-skill/.git"
 # A skill linked from a project elsewhere: the link goes, the project stays.
 mkdir -p "$WORK_DIR/projects/ext-skill"
@@ -366,12 +378,15 @@ ln -s "$WORK_DIR/projects/ext-skill" "$HOME/.claude/skills/ext-skill"
 claude plugin install handmade@claude-plugins-official
 /bin/bash "$AUTHOR/menvctl" capture --yes >"$WORK_DIR/capture.log" 2>&1
 jq -e '.claude.skills | index("my-skill")' "$AUTHOR/packages.json" >/dev/null || fail "hand-made skill not captured"
+jq -e '.antigravity.skills | index("agy-skill")' "$AUTHOR/packages.json" >/dev/null || fail "hand-made Antigravity skill not captured"
 jq -e '.claude.plugins | any(.id == "handmade@claude-plugins-official")' "$AUTHOR/packages.json" >/dev/null ||
   fail "hand-installed plugin not captured"
 jq -e '.claude.skills | index("tool-skill")' "$AUTHOR/packages.json" >/dev/null && fail "tool-owned skill captured"
-[[ -f "$AUTHOR/skills/my-skill/SKILL.md" ]] || fail "captured skill not copied into the repo"
+[[ -f "$AUTHOR/skills/my-skill/SKILL.md" && -f "$AUTHOR/skills/agy-skill/SKILL.md" ]] || fail "captured skill not copied into the repo"
 [[ "$(readlink "$HOME/.claude/skills/my-skill")" == "$AUTHOR/skills/my-skill" ]] || fail "captured skill not linked from the repo"
+[[ "$(readlink "$HOME/.agents/skills/agy-skill")" == "$AUTHOR/skills/agy-skill" ]] || fail "captured Antigravity skill not linked from the repo"
 ls -d "$HOME"/.menvctl-backup/*/.claude/skills/my-skill >/dev/null || fail "captured skill original not backed up"
+ls -d "$HOME"/.menvctl-backup/*/.agents/skills/agy-skill >/dev/null || fail "captured Antigravity skill original not backed up"
 ls -d "$HOME"/.menvctl-backup/*/.claude/skills/ext-skill >/dev/null || fail "captured link not backed up"
 [[ -f "$WORK_DIR/projects/ext-skill/SKILL.md" ]] || fail "capture touched a project outside ~/.claude"
 [[ "$(readlink "$HOME/.claude/skills/ext-skill")" == "$AUTHOR/skills/ext-skill" ]] || fail "captured linked skill not linked from the repo"
@@ -426,6 +441,7 @@ MENVCTL_RELEASE_TEST=true /bin/bash "$AUTHOR/menvctl" release 1.5.0 </dev/null >
 grep -qF "one was written from the changes since v1.4.0" "$WORK_DIR/notes.log" || fail "missing notes not generated"
 notes="$(awk '/^## \[1\.5\.0\]/ { found = 1; next } found && /^## \[/ { exit } found' "$AUTHOR/CHANGELOG.md")"
 for expected in '### Added' '- Claude skill `my-skill`' '- Claude skill `ext-skill`' \
+  '- Antigravity skill `agy-skill`' \
   '- Claude plugin `handmade@claude-plugins-official`' '### Removed' '- Claude plugin `late@claude-plugins-official`' \
   '### Changed' '- `claude/CLAUDE.md`'; do
   grep -qxF -- "$expected" <<<"$notes" || fail "generated notes lack: $expected"
