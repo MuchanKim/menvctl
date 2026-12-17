@@ -6,6 +6,20 @@ and releases are `vX.Y.Z` tags.
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-18
+
+### Changed
+
+- `claude/CLAUDE.md`: UI changes (layout, style, copy, animation,
+  interaction) now stop for a real-device check after verification and
+  before the diagrams and cross-review. The agent checks what a simulator or
+  Preview can show first, leaves a short list of screens and states to look
+  at, and runs the review only after the developer says it passed; fixes
+  during that loop are not reviewed, and a review fix that changes the UI
+  goes back to the device check.
+- `skills/result-brief`: the user checklist no longer repeats what the
+  developer already confirmed on a real device before the review.
+
 ## [1.9.0] - 2026-12-03
 
 ### Added
