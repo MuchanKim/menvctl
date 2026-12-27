@@ -1,0 +1,27 @@
+/* result-brief: paste into <style> in brief.html alongside the Antigravity Tailwind script.
+   Uses Antigravity semantic theme tokens only (auto light/dark sync). */
+.dg text { fill: var(--foreground); font-size: 12.5px; }
+.dg text.sub { fill: var(--muted-foreground); font-size: 12px; }
+.dg text.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.dg .box { fill: var(--card); stroke: var(--border); stroke-width: 1.4; }
+.dg .box.new { fill: color-mix(in srgb, var(--success) 14%, var(--card)); stroke: var(--success); stroke-width: 1.6; }
+.dg .box.changed { fill: color-mix(in srgb, var(--primary) 14%, var(--card)); stroke: var(--primary); stroke-width: 1.6; }
+.dg .box.removed { fill: color-mix(in srgb, var(--error) 12%, var(--card)); stroke: var(--error); stroke-width: 1.5; stroke-dasharray: 5 3; }
+.dg .edge { fill: none; stroke: var(--muted-foreground); stroke-width: 1.5; }
+.dg .edge.hl { stroke: var(--primary); stroke-width: 2; }
+.dg .edge.warn { stroke: var(--warning); stroke-width: 1.8; }
+.dg .edge.back { stroke-dasharray: 5 4; }
+.dg .life { stroke: var(--border); stroke-dasharray: 3 4; }
+.dg .head { fill: var(--muted-foreground); }
+.dg .head.hl { fill: var(--primary); }
+.dg .head.warn { fill: var(--warning); }
+
+.pill-ok { background: color-mix(in srgb, var(--success) 16%, transparent); color: var(--success); }
+.pill-warn { background: color-mix(in srgb, var(--warning) 18%, transparent); color: var(--warning); }
+.pill-bad { background: color-mix(in srgb, var(--error) 16%, transparent); color: var(--error); }
+.pill-changed { background: color-mix(in srgb, var(--primary) 16%, transparent); color: var(--primary); }
+.pill-skip { background: color-mix(in srgb, var(--muted-foreground) 12%, transparent); color: var(--muted-foreground); border: 1px solid var(--border); }
+
+.finding-bad { background: color-mix(in srgb, var(--error) 9%, var(--card)); border-left: 3px solid var(--error); }
+.finding-warn { background: color-mix(in srgb, var(--warning) 10%, var(--card)); border-left: 3px solid var(--warning); }
+.finding-question { background: color-mix(in srgb, var(--primary) 9%, var(--card)); border-left: 3px solid var(--primary); }

@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# menvctl: installs, updates, and reports updates for the Claude Code and
-# Antigravity setup in this repository. Stays bash 3.2 compatible because that
-# is what macOS ships.
+# menvctl: installs, updates, captures, and releases this Antigravity plugin
+# repository. Stays bash 3.2 compatible because that is what macOS ships.
 
 set -euo pipefail
 
@@ -15,17 +14,14 @@ done
 REPO_DIR="$(cd -- "$(dirname -- "$script_path")" && pwd)"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/menvctl"
 STATE_FILE="$STATE_DIR/state.json"
-MANIFEST="$REPO_DIR/packages.json"
-SHARED_SETTINGS="$REPO_DIR/claude/settings.shared.json"
-CLAUDE_SETTINGS="$HOME/.claude/settings.json"
+PLUGIN_NAME="menvctl"
+PLUGIN_LINK="$HOME/.gemini/config/plugins/$PLUGIN_NAME"
 ZSHRC="$HOME/.zshrc"
 NOTICE_LINE="[ -x \"$REPO_DIR/menvctl\" ] && \"$REPO_DIR/menvctl\" check  # menvctl update notice"
 BIN_LINK="$HOME/.local/bin/menvctl"
 # Only plain vX.Y.Z tags are releases; sort -V would rank v1.2.0-rc.1 above v1.2.0.
 RELEASE_TAG='^v[0-9]+\.[0-9]+\.[0-9]+$'
-# Marketplaces that stay configured even when no managed plugin uses them.
-KEEP_MARKETPLACES="claude-plugins-official"
-# Backups live outside ~/.claude so a backed-up skill is not loaded twice.
+# Backups live outside ~/.gemini and ~/.agents so backed-up skills are never loaded twice.
 BACKUP_DIR="$HOME/.menvctl-backup/$(date +%Y%m%d-%H%M%S)-$$"
 
 usage() {
@@ -36,21 +32,18 @@ Usage: menvctl [--yes] [--reconfigure]
        menvctl capture [--yes]
        menvctl release [X.Y.Z] [--yes]
 
-(no command)   Set up this Mac from this checkout. The first run asks what to
-               install; later runs reuse those answers.
---reconfigure  Ask the setup questions again (Claude Code, Antigravity, skills, update notice).
-update         Get the latest published version and apply it. Skills, plugins,
-               and settings it dropped are removed from this Mac.
+(no command)   Link this repository as an Antigravity plugin (~/.gemini/config/plugins/menvctl)
+               and clean up legacy v1 symlinks into this repo. Reuses saved choices.
+--reconfigure  Ask the setup questions again (Antigravity plugin, update notice).
+update         Get the latest published version and apply it.
 check          Print a notice when a newer version is published (run from ~/.zshrc).
-capture        Find skills and plugins installed on this Mac by hand that
-               packages.json does not track, and add the ones you pick.
+capture        Find hand-installed skills in ~/.agents/skills or ~/.gemini/config/skills
+               and copy chosen ones into this plugin's skills/ directory.
 release        Check menvctl in a throwaway sandbox, then commit, tag the version,
-               and publish this checkout to GitHub, and apply it here.
+               publish this checkout to GitHub, and apply it here.
                Writes the "## [X.Y.Z]" CHANGELOG section if it is missing.
-               Without X.Y.Z, releases the next minor version (v1.4.2 -> v1.5.0).
---yes          Answer every question with its default. The Claude Code
-               CLI install is skipped because it runs a remote install
-               script; release publishes only with --yes or y.
+               Without X.Y.Z, releases the next minor version (v2.0.0 -> v2.1.0).
+--yes          Answer every question with its default; release publishes only with --yes or y.
 EOF
 }
 
@@ -83,11 +76,6 @@ state_get() {
   if [[ -f "$STATE_FILE" ]]; then
     jq -r "$1 // empty" "$STATE_FILE"
   fi
-}
-
-# lines_minus <a> <b>: newline-separated items of a that are not in b.
-lines_minus() {
-  comm -23 <(printf '%s\n' "$1" | sed '/^$/d' | sort -u) <(printf '%s\n' "$2" | sed '/^$/d' | sort -u)
 }
 
 # is_newer <candidate> <current>: succeeds when candidate sorts after current.
@@ -139,9 +127,7 @@ link_item() {
   printf 'Linked: %s -> %s\n' "$target_path" "$source_path"
 }
 
-# read_key: one key from the terminal, without Enter, as a whole character: the
-# rest of a multi-byte one (Korean) or of an escape sequence (arrow keys) is read too,
-# so it never shows up as extra key presses.
+# read_key: one key from the terminal, without Enter, as a whole character.
 read_key() {
   local key="" rest="" lead
   LC_ALL=C read -r -s -n 1 key || true
@@ -156,17 +142,13 @@ read_key() {
   KEY="$key$rest"
 }
 
-# ask_yn <prompt> <y|n>: succeeds on yes. In a terminal only y or n answers, so a
-# typo never cancels or confirms anything; ㅛ and ㅜ, the same keys on a Korean
-# keyboard layout, count as y and n. Piped input is read a line at a time, and
-# --yes, EOF, or another answer there take the default.
+# ask_yn <prompt> <y|n>: succeeds on yes. Korean layout keys ㅛ and ㅜ count as y and n.
 ask_yn() {
   local prompt="$1" default="$2" answer
   if [[ "$ASSUME_YES" == 1 ]]; then
     [[ "$default" == y ]]
     return
   fi
-  # printf, not read -p: read -p prints nothing when stdin is not a terminal.
   printf '%s [y/n] ' "$prompt"
   if [[ -t 0 ]]; then
     while true; do
@@ -209,16 +191,23 @@ check_update() {
   return 0
 }
 
+remove_notice() {
+  local backup_path="$BACKUP_DIR${ZSHRC#"$HOME"}" kept
+  mkdir -p "$(dirname -- "$backup_path")"
+  cp "$ZSHRC" "$backup_path"
+  kept="$(grep -vxF "$NOTICE_LINE" "$ZSHRC" || true)"
+  printf '%s\n' "$kept" >"$ZSHRC"
+  printf 'Removed update notice from %s (backup: %s)\n' "$ZSHRC" "$backup_path"
+}
+
 # --- update ------------------------------------------------------------------
 
-# release_notes <installed version>: CHANGELOG sections newer than the installed one,
-# compared by version so a release without its own section does not print the whole history.
+# release_notes <installed version>: CHANGELOG sections newer than the installed one.
 release_notes() {
   local installed="$1" line ver show=0 header_re='^## \[([^]]+)\]'
   [[ -f "$REPO_DIR/CHANGELOG.md" ]] || return 0
   while IFS= read -r line; do
     if [[ "$line" =~ $header_re ]]; then
-      # Saved before the next =~ overwrites BASH_REMATCH.
       ver="${BASH_REMATCH[1]}"
       show=0
       if [[ "$ver" != Unreleased ]] && { ! [[ "$installed" =~ $RELEASE_TAG ]] || is_newer "v$ver" "$installed"; }; then
@@ -235,7 +224,6 @@ update() {
     printf 'Uncommitted changes in %s; commit or stash them first.\n' "$REPO_DIR" >&2
     return 1
   fi
-  # --tags: a shallow clone of a release tag has no remote branch, but its tag marks it published.
   if [[ -n "$(git -C "$REPO_DIR" log --oneline HEAD --not --remotes --tags)" ]]; then
     printf 'Unpushed commits in %s; push them or run menvctl to apply this checkout.\n' "$REPO_DIR" >&2
     return 1
@@ -247,8 +235,6 @@ update() {
     printf 'No release tags found on origin.\n'
     return
   fi
-  # Branches too, so the unpushed-commit check sees the release commit as published.
-  # --force makes a stale local tag of the same name match origin.
   git -C "$REPO_DIR" fetch --quiet origin
   git -C "$REPO_DIR" fetch --quiet --force origin "refs/tags/$latest:refs/tags/$latest"
   if ! is_newer "$latest" "${current:-none}"; then
@@ -261,17 +247,12 @@ update() {
   else
     printf 'Updating to %s\n\n' "$latest"
   fi
-  # Already on the release commit (the machine that tagged it, still on main):
-  # apply in place instead of leaving the branch.
   if [[ "$(git -C "$REPO_DIR" rev-parse HEAD)" != "$(git -C "$REPO_DIR" rev-parse "refs/tags/$latest^{commit}")" ]]; then
-    # Linked rules and skills follow the checkout, so a declined plan checks this ref out again.
     export MENVCTL_ROLLBACK_REF
     MENVCTL_ROLLBACK_REF="$(git -C "$REPO_DIR" symbolic-ref -q --short HEAD || git -C "$REPO_DIR" rev-parse HEAD)"
-    # refs/tags/ so a branch with the same name is never picked.
     git -C "$REPO_DIR" -c advice.detachedHead=false checkout --quiet --detach "refs/tags/$latest"
   fi
   release_notes "${current:-none}"
-  # The new release's installer decides what to add and remove.
   if [[ "$ASSUME_YES" == 1 ]]; then
     exec "$REPO_DIR/menvctl" apply --yes
   fi
@@ -280,407 +261,92 @@ update() {
 
 # --- choices -----------------------------------------------------------------
 
-USE_CLAUDE=0 DO_RULES=0 DO_SETTINGS=0 USE_ANTIGRAVITY=0 DO_NOTICE=0 DO_TOOLS=0
+DO_PLUGIN=1
+DO_NOTICE=1
 
-SKILLS=()
-SELECTED=()
-for skill_dir in "$REPO_DIR"/skills/*/; do
-  # With no skills the glob stays literal.
-  [[ -d "$skill_dir" ]] || continue
-  SKILLS+=("$(basename -- "$skill_dir")")
-  SELECTED+=(1)
-done
-
-choose_skills() {
-  local i n input mark
-  while [[ "$ASSUME_YES" != 1 ]]; do
-    printf '\nSkills ([x] = installed on this Mac):\n'
-    for i in "${!SKILLS[@]}"; do
-      mark=" "
-      [[ "${SELECTED[i]}" == 1 ]] && mark="x"
-      printf '  %2d) [%s] %s\n' "$((i + 1))" "$mark" "${SKILLS[i]}"
-    done
-    input=""
-    printf 'Type numbers to switch skills on or off (e.g. "2 5"), "all", "none", or press Enter when done: '
-    read -r input || true
-    [[ -t 0 ]] || printf '%s\n' "$input"
-    case "$input" in
-      "") return ;;
-      all) for i in "${!SKILLS[@]}"; do SELECTED[i]=1; done ;;
-      none) for i in "${!SKILLS[@]}"; do SELECTED[i]=0; done ;;
-      *)
-        for n in $input; do
-          if [[ "$n" =~ ^[0-9]+$ ]] && (( n >= 1 && n <= ${#SKILLS[@]} )); then
-            SELECTED[n - 1]=$((1 - SELECTED[n - 1]))
-          else
-            printf 'Ignored: %s\n' "$n"
-          fi
-        done
-        ;;
-    esac
-  done
+has_saved_choices() {
+  [[ -n "$(state_get .choices.plugin)" || -n "$(state_get .choices.claude)" ]]
 }
 
-# skills_with <0|1>: skill names whose selection matches.
-skills_with() {
-  local i
-  for i in "${!SKILLS[@]}"; do
-    if [[ "${SELECTED[i]}" == "$1" ]]; then
-      printf '%s\n' "${SKILLS[i]}"
-    fi
-  done
-}
-
-# Excluded skills are saved instead of selected ones so new skills install by default.
 load_choices() {
-  local excluded i
-  USE_CLAUDE="$(state_get .choices.claude)"
-  DO_RULES="$(state_get .choices.rules)"
-  DO_SETTINGS="$(state_get .choices.settings)"
-  USE_ANTIGRAVITY="$(state_get .choices.antigravity)"
-  # Upgrading from a release without Antigravity support enables it by default.
-  [[ -n "$USE_ANTIGRAVITY" ]] || USE_ANTIGRAVITY=1
+  DO_PLUGIN="$(state_get .choices.plugin)"
+  # Upgrading from a v1 state file enables the Antigravity plugin by default.
+  [[ -n "$DO_PLUGIN" ]] || DO_PLUGIN=1
   DO_NOTICE="$(state_get .choices.notice)"
-  excluded="$(state_get '.choices.excluded_skills[]?')"
-  for i in "${!SKILLS[@]}"; do
-    if grep -qxF "${SKILLS[i]}" <<<"$excluded"; then
-      SELECTED[i]=0
-    fi
-  done
+  [[ -n "$DO_NOTICE" ]] || DO_NOTICE=1
 }
 
 ask_choices() {
-  if ask_yn "Set up Claude Code?" y; then USE_CLAUDE=1; else USE_CLAUDE=0; fi
-  if ask_yn "Link global rules (CLAUDE.md)?" y; then DO_RULES=1; else DO_RULES=0; fi
-  if ask_yn "Apply shared settings (merge Claude settings.json)?" y; then DO_SETTINGS=1; else DO_SETTINGS=0; fi
-  if ask_yn "Set up Antigravity skills (~/.agents/skills)?" y; then USE_ANTIGRAVITY=1; else USE_ANTIGRAVITY=0; fi
+  if ask_yn "Link Antigravity plugin (~/.gemini/config/plugins/$PLUGIN_NAME)?" y; then DO_PLUGIN=1; else DO_PLUGIN=0; fi
   if ask_yn "Show a notice in new shells when an update is released?" y; then DO_NOTICE=1; else DO_NOTICE=0; fi
-  choose_skills
-  if [[ "$USE_CLAUDE" != 1 ]] || have claude; then
-    :
-  elif [[ "$ASSUME_YES" == 1 ]]; then
-    printf 'Skipping the Claude Code CLI install in --yes mode.\n'
-  elif ask_yn "Install the Claude Code CLI (runs https://claude.ai/install.sh)?" n; then
-    DO_TOOLS=1
-  fi
 }
 
-# --- skills ------------------------------------------------------------------
+# --- legacy cleanup ----------------------------------------------------------
 
-# agent_skills <agent>: skills to link for that agent: listed in packages.json,
-# present under skills/, and not excluded on this machine.
-agent_skills() {
-  local agent="$1" listed name
-  listed="$(jq -r --arg a "$agent" '.[$a].skills[]?' "$MANIFEST")"
-  for name in $(skills_with 1); do
-    if grep -qxF "$name" <<<"$listed"; then
-      printf '%s\n' "$name"
-    fi
-  done
-}
-
-# skill_warnings: skills/ entries packages.json does not list, and listed skills that do not exist.
-skill_warnings() {
-  local present listed name
-  present="$(skills_with 1; skills_with 0)"
-  listed="$(jq -r '(.claude.skills[]?, .antigravity.skills[]?)' "$MANIFEST" | sort -u)"
-  for name in $(lines_minus "$present" "$listed"); do
-    printf '  ! skills/%s is not listed in packages.json; not linked\n' "$name"
-  done
-  for name in $(lines_minus "$listed" "$present"); do
-    printf '  ! packages.json lists skill %s, but skills/%s does not exist\n' "$name" "$name"
-  done
-}
-
-# skill_changes <skills dir> <wanted names>: "+ name" to link, "- name" to unlink.
-# Only links into this repository are removed.
-skill_changes() {
-  local dir="$1" want="$2" name link
-  for name in $want; do
-    if [[ "$(readlink "$dir/$name" 2>/dev/null || true)" != "$REPO_DIR/skills/$name" ]]; then
-      printf '+ %s\n' "$name"
-    fi
-  done
-  for link in "$dir"/*; do
+# legacy_links: v1 symlinks pointing directly into this repository that are now
+# superseded by the unified Antigravity plugin symlink. Never touches user-owned
+# files or links pointing elsewhere.
+legacy_links() {
+  local link target dir agents_phys claude_phys
+  for link in "$HOME/.claude/CLAUDE.md" "$HOME/.codex/AGENTS.md"; do
     [[ -L "$link" ]] || continue
-    case "$(readlink "$link")" in
-      "$REPO_DIR/skills/"*) ;;
-      *) continue ;;
+    target="$(readlink "$link" 2>/dev/null || true)"
+    case "$target" in
+      "$REPO_DIR/"*) printf '%s\n' "$link" ;;
     esac
-    name="$(basename -- "$link")"
-    if ! grep -qxF "$name" <<<"$want"; then
-      printf -- '- %s\n' "$name"
-    fi
   done
-}
-
-apply_skill_changes() {
-  local dir="$1" changes="$2" op name
-  while read -r op name; do
-    case "$op" in
-      +) link_item "$REPO_DIR/skills/$name" "$dir/$name" ;;
-      -) rm "$dir/$name" && printf 'Unlinked: %s\n' "$dir/$name" ;;
-    esac
-  done <<<"$changes"
-}
-
-# --- Claude settings ---------------------------------------------------------
-
-# Three-way merge: keys the previous shared settings had and the new ones dropped
-# are removed unless edited locally; shared keys win; permissions.deny keeps
-# local entries and drops only entries the shared list dropped.
-claude_settings_merged() {
-  local previous
-  previous="$(state_get .claude_settings)"
-  [[ -n "$previous" ]] || previous='{}'
-  jq -s --argjson old "$previous" '
-    def leaves: [paths as $p
-      | select(($p | all(type == "string")) and (getpath($p) | type) != "object") | $p];
-    def prune($p): if ($p | length) > 0 and getpath($p) == {} then delpaths([$p]) | prune($p[:-1]) else . end;
-    # A path whose parent changed type locally is unreadable; that never equals a
-    # real value, so it counts as a local edit (even against an old null).
-    def lookup($p): try getpath($p) catch {"menvctl": "unreadable"};
-    def deny: try (.permissions.deny | if type == "array" then . else [] end) catch [];
-    .[0] as $local | .[1] as $new
-    | ((($old | leaves) - ($new | leaves)) - [["permissions", "deny"]]) as $gone
-    | reduce $gone[] as $p ($local;
-        if lookup($p) == ($old | getpath($p)) then delpaths([$p]) | prune($p[:-1]) else . end)
-    | . * $new
-    | if (($local | deny) != [] or ($new | deny) != [])
-        and ((.permissions | type) == "object" or .permissions == null) then
-        .permissions.deny = ((($local | deny) - (($old | deny) - ($new | deny))) + ($new | deny) | unique)
-      else . end' \
-    <(cat "$CLAUDE_SETTINGS" 2>/dev/null || printf '{}') "$SHARED_SETTINGS"
-}
-
-write_claude_settings() {
-  local merged="$1" backup_path
-  mkdir -p "$(dirname -- "$CLAUDE_SETTINGS")"
-  if [[ -f "$CLAUDE_SETTINGS" ]]; then
-    backup_path="$BACKUP_DIR${CLAUDE_SETTINGS#"$HOME"}"
-    mkdir -p "$(dirname -- "$backup_path")"
-    cp "$CLAUDE_SETTINGS" "$backup_path"
-    printf 'Backed up: %s -> %s\n' "$CLAUDE_SETTINGS" "$backup_path"
-  fi
-  printf '%s\n' "$merged" >"$CLAUDE_SETTINGS"
-  printf 'Merged: %s\n' "$CLAUDE_SETTINGS"
-}
-
-# --- plugins -----------------------------------------------------------------
-
-installed_plugins() { claude plugin list --json | jq -r '.[].id'; }
-
-configured_marketplaces() { claude plugin marketplace list --json | jq -r '.[].name'; }
-
-# plugin_cleanup <id>: cleanup paths recorded when the plugin was installed.
-plugin_cleanup() {
-  if [[ -f "$STATE_FILE" ]]; then
-    jq -r --arg id "$1" '(.plugins.claude? // [])[]? | select(.id == $id) | .cleanup[]?' "$STATE_FILE"
-  fi
-}
-
-# plugin_changes <0|1 Claude enabled>: "+ id" to install, "- id" to remove.
-# Only plugins menvctl recorded as installed are ever removed.
-plugin_changes() {
-  local want="" id
-  [[ "$1" == 1 ]] && want="$(jq -r '.claude.plugins[]?.id' "$MANIFEST")"
-  for id in $(lines_minus "$want" "$(installed_plugins)"); do printf '+ %s\n' "$id"; done
-  for id in $(lines_minus "$(state_get '(.plugins.claude? // [])[]?.id')" "$want"); do printf -- '- %s\n' "$id"; done
-}
-
-# A failed install is reported, not fatal; it is not recorded as installed, so
-# the next run tries again.
-install_plugin() {
-  local id="$1" repo marketplace="${1#*@}"
-  if ! valid_plugin_id "$id"; then
-    printf 'Skipped invalid plugin id: %s\n' "$id" >&2
-    return 0
-  fi
-  repo="$(jq -r --arg id "$id" '.claude.plugins[]? | select(.id == $id) | .repo // empty' "$MANIFEST")"
-  if [[ -n "$repo" ]] && ! grep -qxF "$marketplace" <<<"$(configured_marketplaces)"; then
-    claude plugin marketplace add "$repo" || true
-  fi
-  if [[ "$ASSUME_YES" == 1 ]]; then set -- claude plugin install -y "$id"; else set -- claude plugin install "$id"; fi
-  if ! "$@"; then
-    printf 'Failed to install Claude plugin %s; run menvctl again once the error above is fixed.\n' "$id" >&2
-  fi
-}
-
-# Plugin ids become cache paths for rm -rf, so each part must be a plain name.
-valid_plugin_id() {
-  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*$ ]]
-}
-
-# Cleanup paths come from the state file because the new manifest no longer lists the plugin.
-# They are limited to ~/.claude so a bad entry cannot move unrelated files.
-remove_plugin() {
-  local id="$1" marketplace="${1#*@}" path
-  if ! valid_plugin_id "$id"; then
-    printf 'Skipped invalid plugin id: %s\n' "$id" >&2
-    return 0
-  fi
-  if grep -qxF "$id" <<<"$(installed_plugins)"; then
-    claude plugin uninstall "$id"
-  fi
-  # claude plugin uninstall keeps the re-downloadable copy, so delete it outright.
-  local cache_dir="$HOME/.claude/plugins/cache/$marketplace/${id%@*}"
-  if [[ -d "$cache_dir" ]]; then
-    rm -rf "$cache_dir"
-    rmdir "$(dirname -- "$cache_dir")" 2>/dev/null || true
-    printf 'Removed plugin cache: %s\n' "$cache_dir"
-  fi
-  while read -r path; do
-    [[ -n "$path" ]] || continue
-    case "$path" in
-      *..*) printf 'Skipped cleanup path with "..": %s\n' "$path" >&2; continue ;;
-      "~/.claude/"?*) ;;
-      *) printf 'Skipped cleanup path outside ~/.claude: %s\n' "$path" >&2; continue ;;
-    esac
-    path="$HOME/${path#\~/}"
-    if [[ -e "$path" || -L "$path" ]]; then
-      move_to_backup "$path"
+  agents_phys="$(cd -P -- "$HOME/.agents/skills" 2>/dev/null && pwd || true)"
+  claude_phys="$(cd -P -- "$HOME/.claude/skills" 2>/dev/null && pwd || true)"
+  for dir in "$HOME/.agents/skills" "$HOME/.claude/skills"; do
+    [[ -d "$dir" ]] || continue
+    if [[ "$dir" == "$HOME/.claude/skills" && -n "$agents_phys" && "$agents_phys" == "$claude_phys" ]]; then
+      continue
     fi
-  done <<<"$(plugin_cleanup "$id")"
-  if [[ " $KEEP_MARKETPLACES " != *" $marketplace "* ]] &&
-    ! grep -q "@$marketplace\$" <<<"$(installed_plugins)" &&
-    grep -qxF "$marketplace" <<<"$(configured_marketplaces)"; then
-    claude plugin marketplace remove "$marketplace"
-  fi
-}
-
-print_plugin_plan() {
-  local op id path
-  while read -r op id; do
-    [[ -n "$op" ]] || continue
-    printf '  %s plugin %s\n' "$op" "$id"
-    if [[ "$op" == - ]]; then
-      while read -r path; do
-        [[ -n "$path" ]] && printf '      move to backup: %s\n' "$path"
-      done <<<"$(plugin_cleanup "$id")"
-    fi
-  done <<<"$1"
-  return 0
-}
-
-# for-loops, not read: the plugin CLI may prompt and would consume a here-string on stdin.
-apply_plugin_changes() {
-  local id
-  for id in $(sed -n 's/^+ //p' <<<"$1"); do install_plugin "$id"; done
-  for id in $(sed -n 's/^- //p' <<<"$1"); do remove_plugin "$id"; done
-}
-
-# recorded_plugins <0|1 Claude enabled>: manifest entries now installed, as JSON.
-# When the CLI is missing or its list fails, the previous record is kept: an empty
-# record would hide installed plugins from later removals.
-recorded_plugins() {
-  local ids
-  if have claude && ids="$(installed_plugins)"; then
-    if [[ "$1" != 1 ]]; then
-      printf '[]'
-    else
-      jq --argjson ids "$(printf '%s\n' "$ids" | jq -R . | jq -s .)" \
-        '[.claude.plugins[]? | select(.id as $id | $ids | index($id))]' "$MANIFEST"
-    fi
-  else
-    state_get '(.plugins.claude? // [])' | grep . || printf '[]'
-  fi
-}
-
-# --- external tools ----------------------------------------------------------
-
-# Asked for in ask_choices, which shows the script it runs.
-install_tools() {
-  curl -fsSL https://claude.ai/install.sh | bash
-}
-
-# Writes through cat so a symlinked ~/.zshrc stays a symlink; the old file is backed up first.
-remove_notice() {
-  local backup_path="$BACKUP_DIR${ZSHRC#"$HOME"}" kept
-  mkdir -p "$(dirname -- "$backup_path")"
-  cp "$ZSHRC" "$backup_path"
-  kept="$(grep -vxF "$NOTICE_LINE" "$ZSHRC" || true)"
-  printf '%s\n' "$kept" >"$ZSHRC"
-  printf 'Removed update notice from %s (backup: %s)\n' "$ZSHRC" "$backup_path"
+    for link in "$dir"/*; do
+      [[ -L "$link" ]] || continue
+      target="$(readlink "$link" 2>/dev/null || true)"
+      case "$target" in
+        "$REPO_DIR/skills/"*) printf '%s\n' "$link" ;;
+      esac
+    done
+  done
 }
 
 # --- capture -----------------------------------------------------------------
 
-CLAUDE_SKILLS_DIR="$HOME/.claude/skills"
-ANTIGRAVITY_SKILLS_DIR="$HOME/.agents/skills"
-
-agent_skills_dir() {
-  case "$1" in
-    claude) printf '%s' "$CLAUDE_SKILLS_DIR" ;;
-    antigravity) printf '%s' "$ANTIGRAVITY_SKILLS_DIR" ;;
-  esac
-}
-
-agent_label() {
-  case "$1" in
-    claude) printf 'Claude' ;;
-    antigravity) printf 'Antigravity' ;;
-  esac
-}
-
-# scan_skill_candidates <agent> <skills dir> <repo physical path>
 scan_skill_candidates() {
-  local agent="$1" dir="$2" repo_phys="$3" managed path name target
-  managed="$(jq -r --arg a "$agent" '.[$a].skills[]?' "$MANIFEST")"
+  local dir="$1" repo_phys="$2" path name target
+  [[ -d "$dir" ]] || return 0
   for path in "$dir"/*; do
+    [[ -e "$path" || -L "$path" ]] || continue
     name="$(basename -- "$path")"
     target="$(cd -P -- "$path" 2>/dev/null && pwd || true)"
     [[ -n "$target" && -f "$target/SKILL.md" ]] || continue
     case "$target" in "$repo_phys"/*) continue ;; esac
     [[ -e "$target/.git" ]] && continue
-    grep -qxF "$name" <<<"$managed" && continue
-    printf '%s\tskill\t%s\t%s\t%s\n' "$agent" "$name" "$target" "$path"
+    printf '%s\t%s\t%s\n' "$name" "$target" "$path"
   done
 }
 
-# capture_candidates: tab-separated "agent kind name source found" lines for skills
-# and plugins installed here that packages.json does not track. Skipped: links into
-# this repo, skills a tool installed (a .git is a tool checkout), and turned-off plugins.
 capture_candidates() {
-  local list managed id repo repo_phys claude_phys agents_phys
-  # Physical paths on both sides: a resolved link reads /private/var where $HOME may say /var.
+  local repo_phys agents_phys gemini_phys
   repo_phys="$(cd -P -- "$REPO_DIR" && pwd)"
-  scan_skill_candidates claude "$CLAUDE_SKILLS_DIR" "$repo_phys"
+  agents_phys="$(cd -P -- "$HOME/.agents/skills" 2>/dev/null && pwd || true)"
+  gemini_phys="$(cd -P -- "$HOME/.gemini/config/skills" 2>/dev/null && pwd || true)"
 
-  claude_phys="$(cd -P -- "$CLAUDE_SKILLS_DIR" 2>/dev/null && pwd || true)"
-  agents_phys="$(cd -P -- "$ANTIGRAVITY_SKILLS_DIR" 2>/dev/null && pwd || true)"
-  if [[ -n "$agents_phys" && "$agents_phys" != "$claude_phys" ]]; then
-    scan_skill_candidates antigravity "$ANTIGRAVITY_SKILLS_DIR" "$repo_phys"
-  fi
-
-  if have claude && list="$(claude plugin list --json)"; then
-    managed="$(jq -r '.claude.plugins[]?.id' "$MANIFEST")"
-    for id in $(jq -r '.[] | select(.enabled != false) | .id' <<<"$list"); do
-      grep -qxF "$id" <<<"$managed" && continue
-      repo="$(claude plugin marketplace list --json |
-        jq -r --arg m "${id#*@}" '.[] | select(.name == $m and .source == "github") | .repo // empty')"
-      printf 'claude\tplugin\t%s\t%s\n' "$id" "$repo"
-    done
+  [[ -n "$agents_phys" ]] && scan_skill_candidates "$HOME/.agents/skills" "$repo_phys"
+  if [[ -n "$gemini_phys" && "$gemini_phys" != "$agents_phys" ]]; then
+    scan_skill_candidates "$HOME/.gemini/config/skills" "$repo_phys"
   fi
   return 0
 }
 
-manifest_update() {
-  jq "$@" "$MANIFEST" >"$MANIFEST.tmp" && mv "$MANIFEST.tmp" "$MANIFEST"
-}
-
-# The repo copy becomes the source, so the agent must not also load the old one:
-# the entry found in the agent's skills dir (a folder or a link) moves to the backup,
-# and so does a link's target when it sits in that skills dir too.
-# A target elsewhere (your own project) is left alone.
-# Fails, changing nothing, when skills/<name> already holds a different skill.
 capture_skill() {
-  local agent="$1" name="$2" source="$3" found="$4" skills_dir dir label
-  skills_dir="$(agent_skills_dir "$agent")"
-  label="$(agent_label "$agent")"
+  local name="$1" source="$2" found="$3" parent_dir parent_phys
   if [[ -e "$REPO_DIR/skills/$name" ]]; then
     if ! diff -rq "$source" "$REPO_DIR/skills/$name" >/dev/null 2>&1; then
-      printf 'Skipped %s skill %s: skills/%s already holds a different skill. Rename one and capture again.\n' \
-        "$label" "$name" "$name" >&2
+      printf 'Skipped skill %s: skills/%s already holds a different skill. Rename one and capture again.\n' \
+        "$name" "$name" >&2
       return 1
     fi
   else
@@ -688,48 +354,30 @@ capture_skill() {
     cp -R "$source" "$REPO_DIR/skills/$name"
     printf 'Copied: %s -> skills/%s\n' "$source" "$name"
   fi
-  manifest_update --arg a "$agent" --arg n "$name" '.[$a].skills = ((.[$a].skills // []) + [$n] | unique)'
+  parent_dir="$(dirname -- "$found")"
   if [[ -e "$found" || -L "$found" ]]; then
     move_to_backup "$found"
   fi
-  # $source is a physical path; compare against the physical skills directory.
-  dir="$(cd -P -- "$skills_dir" 2>/dev/null && pwd || true)"
-  if [[ -n "$dir" && "$source" == "$dir/"* && -e "$source" ]]; then
-    move_to_backup "$skills_dir/${source#"$dir"/}"
-  fi
-}
-
-capture_plugin() {
-  local id="$1" repo="$2"
-  if ! valid_plugin_id "$id"; then
-    printf 'Skipped invalid plugin id: %s\n' "$id" >&2
-    return 0
-  fi
-  manifest_update --arg id "$id" --arg repo "$repo" \
-    '.claude.plugins = ((.claude.plugins // []) + [{id: $id, cleanup: []} + (if $repo == "" then {} else {repo: $repo} end)])'
-  if [[ -z "$repo" && " $KEEP_MARKETPLACES " != *" ${id#*@} "* ]]; then
-    printf 'Added %s without a marketplace repo; add "repo" to it in packages.json if other machines need it.\n' "$id"
+  parent_phys="$(cd -P -- "$parent_dir" 2>/dev/null && pwd || true)"
+  if [[ -n "$parent_phys" && "$source" == "$parent_phys/"* && -e "$source" ]]; then
+    move_to_backup "$parent_dir/${source#"$parent_phys"/}"
   fi
 }
 
 capture_guide() {
   cat <<'EOF'
-menvctl capture: these are installed on this Mac but not tracked in packages.json,
+menvctl capture: these skills are installed on this Mac outside this plugin,
 so other Macs do not get them. Choose for each one:
-  y  track it: add it to packages.json (a skill is copied into skills/ and its
-     original moves to the backup folder). Nothing is published until you run
-     menvctl release.
+  y  track it: copy into skills/ and move the original to the backup folder
+     so it is not loaded twice. Publish with menvctl release.
   n  leave it as it is. capture shows it again next time.
 
 EOF
 }
 
-# where_found <kind> <found> <source>: one line saying why an item is offered.
 where_found() {
-  local found="${2/#$HOME/~}" source="${3/#$HOME/~}"
-  if [[ "$1" == plugin ]]; then
-    printf '  installed with the plugin CLI\n'
-  elif [[ -L "$2" ]]; then
+  local found="${1/#$HOME/~}" source="${2/#$HOME/~}"
+  if [[ -L "$1" ]]; then
     printf '  found at %s -> %s\n' "$found" "$source"
   else
     printf '  found at %s\n' "$found"
@@ -737,8 +385,7 @@ where_found() {
 }
 
 capture() {
-  local agent kind name source found added=0 candidates
-  have jq || { printf 'jq is required.\n' >&2; return 1; }
+  local name source found added=0 candidates
   candidates="$(capture_candidates)"
   if [[ -z "$candidates" ]]; then
     printf 'Nothing new to track.\n'
@@ -746,10 +393,9 @@ capture() {
   fi
 
   capture_guide
-  # Candidates come in on fd 3 so each answer is read from the keyboard.
-  while IFS=$'\t' read -r agent kind name source found <&3; do
-    printf '%s %s %s\n' "$(agent_label "$agent")" "$kind" "$name"
-    where_found "$kind" "$found" "$source"
+  while IFS=$'\t' read -r name source found <&3; do
+    printf 'Skill %s\n' "$name"
+    where_found "$found" "$source"
     if [[ "$ASSUME_YES" == 1 ]]; then
       printf 'Track it? [y/n] y\n'
     elif ! ask_yn "Track it?" n; then
@@ -757,10 +403,7 @@ capture() {
       continue
     fi
     printf '\n'
-    if [[ "$kind" == skill ]]; then
-      capture_skill "$agent" "$name" "$source" "$found" && added=$((added + 1))
-    else
-      capture_plugin "$name" "$source"
+    if capture_skill "$name" "$source" "$found"; then
       added=$((added + 1))
     fi
   done 3<<<"$candidates"
@@ -769,12 +412,7 @@ capture() {
     printf 'No items added.\n'
     return
   fi
-  printf '\nAdded %s item(s) to packages.json. Publish them with: menvctl release X.Y.Z\n\n' "$added"
-  # Captured skills now live in the repo and need their links.
-  if [[ "$ASSUME_YES" == 1 ]]; then
-    exec "$REPO_DIR/menvctl" apply --yes
-  fi
-  exec "$REPO_DIR/menvctl" apply
+  printf '\nAdded %s skill(s) to skills/. Publish them with: menvctl release X.Y.Z\n' "$added"
 }
 
 # --- release -----------------------------------------------------------------
@@ -782,7 +420,6 @@ capture() {
 # Token shapes that must never reach a public repository.
 SECRET_RE='(sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----)'
 
-# changelog_section <X.Y.Z>: the body of that version's CHANGELOG section.
 changelog_section() {
   awk -v head="## [$1]" '
     index($0, head) == 1 { found = 1; next }
@@ -790,43 +427,74 @@ changelog_section() {
     found' "$REPO_DIR/CHANGELOG.md" 2>/dev/null | sed '/./,$!d'
 }
 
-# changelog_draft <previous tag or ""> <X.Y.Z>: a CHANGELOG section from what changed
-# since the previous release. Skills and plugins come from comparing packages.json,
-# so they are exact; other edits are listed by file, and a skill whose files changed
-# is listed by name. Prints nothing when nothing changed.
+# changelog_draft <previous tag or ""> <X.Y.Z>: generates a Keep a Changelog
+# section by inspecting skills/, agents/, and other changed paths since previous.
 changelog_draft() {
-  local previous="$1" version="$2" old='{}' items changed path skill kind
-  if [[ -n "$previous" ]]; then
-    old="$(git -C "$REPO_DIR" show "refs/tags/$previous:packages.json" 2>/dev/null || printf '{}')"
-  fi
-  items="$(jq -rn --argjson old "$old" --slurpfile new "$MANIFEST" '
-    $new[0] as $new | $old as $old
-    | (([$new.claude.skills[]?] - [$old.claude.skills[]?])[] | "Added\tClaude skill `\(.)`"),
-      (([$old.claude.skills[]?] - [$new.claude.skills[]?])[] | "Removed\tClaude skill `\(.)`"),
-      (([$new.antigravity.skills[]?] - [$old.antigravity.skills[]?])[] | "Added\tAntigravity skill `\(.)`"),
-      (([$old.antigravity.skills[]?] - [$new.antigravity.skills[]?])[] | "Removed\tAntigravity skill `\(.)`"),
-      (([$new.claude.plugins[]?.id] - [$old.claude.plugins[]?.id])[] | "Added\tClaude plugin `\(.)`"),
-      (([$old.claude.plugins[]?.id] - [$new.claude.plugins[]?.id])[] | "Removed\tClaude plugin `\(.)`")')"
+  local previous="$1" version="$2" items="" status path skill agent kind
+  local tracked="" untracked=""
 
-  # Other changed files; the first release has no baseline, so it lists only packages.json items.
   if [[ -n "$previous" ]]; then
-    changed="$({ git -C "$REPO_DIR" diff --name-only "refs/tags/$previous" --
-      git -C "$REPO_DIR" ls-files --others --exclude-standard; } | sort -u)"
-    while IFS= read -r path; do
-      case "$path" in
-        "" | CHANGELOG.md | packages.json) continue ;;
-        skills/*)
-          skill="${path#skills/}"
-          skill="${skill%%/*}"
-          # Skills added or removed in packages.json are already listed above.
-          grep -qF "skill \`$skill\`" <<<"$items" ||
-            items="$items"$'\n'"Changed"$'\t'"Skill \`$skill\` updated"
-          ;;
-        *) items="$items"$'\n'"Changed"$'\t'"\`$path\`" ;;
-      esac
-    done <<<"$changed"
+    tracked="$(git -C "$REPO_DIR" diff --no-renames --name-status "refs/tags/$previous" -- || true)"
+    untracked="$(git -C "$REPO_DIR" ls-files --others --exclude-standard | sed 's/^/A	/' || true)"
+  else
+    tracked="$(git -C "$REPO_DIR" ls-files -co --exclude-standard | sed 's/^/A	/' || true)"
   fi
-  items="$(sed '/^$/d' <<<"$items" | awk '!seen[$0]++')"
+
+  while IFS=$'\t' read -r status path _; do
+    [[ -n "$path" ]] || continue
+    case "$path" in
+      CHANGELOG.md) continue ;;
+      skills/*/SKILL.md)
+        skill="${path#skills/}"
+        skill="${skill%%/*}"
+        case "$status" in
+          A*) items="$items"$'\n'"Added"$'\t'"Skill \`$skill\`" ;;
+          D*) items="$items"$'\n'"Removed"$'\t'"Skill \`$skill\`" ;;
+          *) items="$items"$'\n'"Changed"$'\t'"Skill \`$skill\` updated" ;;
+        esac
+        ;;
+      skills/*)
+        skill="${path#skills/}"
+        skill="${skill%%/*}"
+        items="$items"$'\n'"Changed"$'\t'"Skill \`$skill\` updated"
+        ;;
+      agents/*.md)
+        agent="${path#agents/}"
+        agent="${agent%.md}"
+        case "$status" in
+          A*) items="$items"$'\n'"Added"$'\t'"Agent \`$agent\`" ;;
+          D*) items="$items"$'\n'"Removed"$'\t'"Agent \`$agent\`" ;;
+          *) items="$items"$'\n'"Changed"$'\t'"Agent \`$agent\` updated" ;;
+        esac
+        ;;
+      *)
+        case "$status" in
+          A*) items="$items"$'\n'"Added"$'\t'"\`$path\`" ;;
+          D*) items="$items"$'\n'"Removed"$'\t'"\`$path\`" ;;
+          *) items="$items"$'\n'"Changed"$'\t'"\`$path\`" ;;
+        esac
+        ;;
+    esac
+  done <<<"$(printf '%s\n%s\n' "$tracked" "$untracked")"
+
+  # Drop "Skill `x` updated" when skill x was added or removed in the same release.
+  local cleaned="" line
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    case "$line" in
+      "Changed	Skill \`"*"\` updated")
+        skill="${line#Changed	Skill \`}"
+        skill="${skill%\` updated}"
+        if grep -qxF "Added	Skill \`$skill\`" <<<"$items" ||
+          grep -qxF "Removed	Skill \`$skill\`" <<<"$items"; then
+          continue
+        fi
+        ;;
+    esac
+    cleaned="$cleaned"$'\n'"$line"
+  done <<<"$items"
+
+  items="$(sed '/^$/d' <<<"$cleaned" | awk '!seen[$0]++')"
   [[ -n "$items" ]] || return 0
 
   printf '## [%s] - %s\n' "$version" "$(date +%F)"
@@ -838,8 +506,6 @@ changelog_draft() {
   done
 }
 
-# changelog_insert <section>: puts the section under "## [Unreleased]", or above
-# the newest release when there is no Unreleased heading.
 changelog_insert() {
   local file="$REPO_DIR/CHANGELOG.md"
   [[ -f "$file" ]] || printf '# Changelog\n' >"$file"
@@ -850,9 +516,6 @@ changelog_insert() {
     END { if (!done) { print ""; print ENVIRON["SECTION"] } }' "$file" >"$file.tmp" && mv "$file.tmp" "$file"
 }
 
-# github_release <push URL> <tag> <notes>: the GitHub Releases page entry for the tag,
-# so the notes show on the repo page. Optional: the tag is already published, so a
-# missing gh or a failure only prints how to do it by hand.
 github_release() {
   local url="$1" tag="$2" notes="$3" slug
   case "$url" in
@@ -877,7 +540,6 @@ github_release() {
   fi
 }
 
-# release_files: what the release commit will contain, in words instead of git's status codes.
 release_files() {
   local line label
   git -C "$REPO_DIR" status --porcelain | while IFS= read -r line; do
@@ -891,30 +553,19 @@ release_files() {
   done
 }
 
-# stage <n> <label>: release progress, since the sandbox check alone takes a minute or two.
 stage() { printf "[%s/6] %s\n" "$1" "$2"; }
 
-# publish_leaks: files to be committed, and commits the push would add, whose
-# content (binary files included) matches SECRET_RE. A token committed and later
-# deleted is still caught. "Published" means reachable from what the push URL
-# already holds, so history known only from a private remote or a different fetch
-# URL is scanned too. A commit that cannot be read is reported, stopping the release.
 publish_leaks() {
   local push_url="$1"
   (
     cd "$REPO_DIR"
-    # --: a file named like an option must not turn into a grep flag and end the scan.
     git ls-files -co --exclude-standard -z | xargs -0 grep -lE "$SECRET_RE" -- 2>/dev/null || true
     if git rev-parse -q --verify HEAD >/dev/null; then
       local published=() sha
       for sha in $(GIT_TERMINAL_PROMPT=0 git ls-remote "$push_url" 2>/dev/null | cut -f1 | sort -u); do
-        # Only commits we have locally can bound the scan; unknown ones publish nothing of ours.
         if git cat-file -e "$sha^{commit}" 2>/dev/null; then published+=("$sha"); fi
       done
       git rev-list HEAD --not ${published[@]+"${published[@]}"} | while read -r commit; do
-        # Read the whole diff first: grep -q exiting early would SIGPIPE git show and,
-        # under pipefail, turn a found token into a miss.
-        # Raw content: textconv or an external diff could rewrite what the scan sees.
         if ! diff="$(git show --text --no-textconv --no-ext-diff --format= -p "$commit")"; then
           printf 'commit %s (could not be read)\n' "$commit"
         elif grep -E "$SECRET_RE" >/dev/null <<<"$diff"; then
@@ -936,8 +587,6 @@ release() {
   fi
   branch="$(git -C "$REPO_DIR" symbolic-ref -q --short HEAD)" ||
     { printf 'Check out the branch to release from (main) first.\n' >&2; return 1; }
-  # One destination for everything: the version check, the secret-scan baseline,
-  # and the push itself all use this URL, never origin's fetch URL.
   if [[ "$(git -C "$REPO_DIR" remote get-url --push --all origin | wc -l | tr -d ' ')" != 1 ]]; then
     printf 'origin has several push URLs; release needs exactly one public destination.\n' >&2
     return 1
@@ -945,7 +594,6 @@ release() {
   push_url="$(git -C "$REPO_DIR" remote get-url --push origin)"
   latest="$(GIT_TERMINAL_PROMPT=0 git -C "$REPO_DIR" ls-remote --tags --refs "$push_url" 'v*' |
     sed 's#.*refs/tags/##' | latest_release)"
-  # No version given: the next minor version after the published one (v1.4.2 -> v1.5.0).
   if [[ -z "$version" ]]; then
     if [[ -n "$latest" ]]; then
       IFS=. read -r major minor _ <<<"${latest#v}"
@@ -966,7 +614,6 @@ release() {
   fi
   notes="$(changelog_section "${version#v}")"
   if [[ -z "$notes" ]]; then
-    # The previous release's tree is the baseline; fetch its tag if this clone lacks it.
     if [[ -n "$latest" ]] && ! git -C "$REPO_DIR" rev-parse -q --verify "refs/tags/$latest" >/dev/null; then
       git -C "$REPO_DIR" fetch --quiet "$push_url" "refs/tags/$latest:refs/tags/$latest"
     fi
@@ -980,11 +627,9 @@ release() {
       "${version#v}" "${latest:-the start}"
     notes="$(changelog_section "${version#v}")"
   fi
-  stage 2 "Checking menvctl in a throwaway sandbox (simulated installs and releases, about 1-2 minutes)"
+  stage 2 "Checking menvctl in a throwaway sandbox (simulated installs and releases)"
   "$test_cmd" || { printf 'Sandbox check failed; nothing was committed or pushed.\n' >&2; return 1; }
   stage 3 "Scanning for secrets"
-  # After the tests, so files they leave behind are checked too. Covers the files
-  # that git add -A will commit and every local commit the push will publish.
   leaks="$(publish_leaks "$push_url")"
   if [[ -n "$leaks" ]]; then
     printf 'Possible secrets in what would be published; nothing was committed:\n%s\n' "$leaks" >&2
@@ -994,7 +639,6 @@ release() {
   printf '\nFiles in %s (from branch %s):\n' "$version" "$branch"
   release_files
   printf '\nRelease notes (from CHANGELOG.md):\n%s\n\n' "$notes"
-  # Publishing cannot be undone: only an explicit --yes or y pushes; silence or EOF does not.
   if [[ "$ASSUME_YES" != 1 ]] && ! ask_yn "Publish $version to $push_url? (commit, tag, push)" n; then
     printf 'Cancelled. Nothing was published; the notes stay in CHANGELOG.md for you to edit.\n'
     return
@@ -1008,24 +652,18 @@ release() {
   fi
   git -C "$REPO_DIR" tag -a "$version" -m "$version"
   stage 5 "Pushing $branch and $version to $push_url, and creating the GitHub release page"
-  # Exactly this branch and this tag. --no-follow-tags overrides push.followTags,
-  # which would also publish any other annotated tag in the branch's history.
-  # --atomic: both refs land or neither, so a rejected branch never leaves the tag public.
   if ! git -C "$REPO_DIR" push -q --atomic --no-follow-tags "$push_url" "refs/heads/$branch" "refs/tags/$version"; then
     git -C "$REPO_DIR" tag -d "$version" >/dev/null
     printf 'Push failed; the commit is kept and the tag removed. Fix the push and run menvctl release %s again.\n' "${version#v}" >&2
     return 1
   fi
   printf 'Published %s.\n' "$version"
-  # The configured URL, before any insteadOf rewrite, names the GitHub repository.
   github_release "$(git -C "$REPO_DIR" config --get remote.origin.pushurl || git -C "$REPO_DIR" config --get remote.origin.url)" \
     "$version" "$notes"
-  # Pushing to a URL skips origin's tracking refs; refresh them so a later plain git push works.
   if git -C "$REPO_DIR" fetch --quiet origin 2>/dev/null; then
     git -C "$REPO_DIR" branch --quiet --set-upstream-to="origin/$branch" "$branch" 2>/dev/null || true
   fi
   stage 6 "Applying $version on this Mac"
-  # This checkout is the release, so applying here records it without leaving the branch.
   if [[ -f "$STATE_FILE" ]]; then
     exec "$REPO_DIR/menvctl" apply --yes
   fi
@@ -1035,65 +673,42 @@ release() {
 # --- apply -------------------------------------------------------------------
 
 apply() {
-  local version claude_changes="" antigravity_changes="" settings_merged="" claude_plugins="" line plugins_json settings_json
-  local agents_phys="" claude_phys="" codex_rules=0
+  local version legacy line plugin_op=""
 
   have jq || { printf 'jq is required.\n' >&2; return 1; }
   version="$(current_version)"
   printf 'menvctl %s: %s\n\n' "$version" "$REPO_DIR"
 
-  # A state without choices (left by an older or interrupted run) counts as none.
-  if [[ -n "$(state_get .choices.claude)" && "$RECONFIGURE" != 1 ]]; then
+  if has_saved_choices && [[ "$RECONFIGURE" != 1 ]]; then
     load_choices
     printf 'Using saved choices (menvctl --reconfigure to change them).\n'
   else
-    [[ -n "$(state_get .choices.claude)" ]] && load_choices
+    has_saved_choices && load_choices
     ask_choices
   fi
-  # Before planning, so a CLI installed here gets its plugins in this run.
-  [[ "$DO_TOOLS" == 1 ]] && install_tools
 
-  claude_changes="$(skill_changes "$HOME/.claude/skills" "$([[ "$USE_CLAUDE" == 1 ]] && agent_skills claude)")"
-  # Skipped when ~/.agents/skills points to ~/.claude/skills so Claude-only links are not touched.
-  agents_phys="$(cd -P -- "$HOME/.agents/skills" 2>/dev/null && pwd || true)"
-  claude_phys="$(cd -P -- "$HOME/.claude/skills" 2>/dev/null && pwd || true)"
-  if [[ -z "$agents_phys" || "$agents_phys" != "$claude_phys" ]]; then
-    antigravity_changes="$(skill_changes "$HOME/.agents/skills" "$([[ "$USE_ANTIGRAVITY" == 1 ]] && agent_skills antigravity)")"
-  else
-    printf 'Skipping ~/.agents/skills: it points to ~/.claude/skills.\n'
-  fi
-  # Releases before Codex support was dropped linked this; kept until every Mac has updated.
-  [[ "$(readlink "$HOME/.codex/AGENTS.md" 2>/dev/null || true)" == "$REPO_DIR/codex/AGENTS.md" ]] && codex_rules=1
-
-  if [[ "$USE_CLAUDE" == 1 && "$DO_SETTINGS" == 1 ]]; then
-    settings_merged="$(claude_settings_merged)"
-    if [[ "$settings_merged" == "$(jq . "$CLAUDE_SETTINGS" 2>/dev/null || true)" ]]; then
-      settings_merged=""
+  if [[ "$DO_PLUGIN" == 1 ]]; then
+    if [[ "$(readlink "$PLUGIN_LINK" 2>/dev/null || true)" != "$REPO_DIR" ]]; then
+      plugin_op="link"
     fi
+  elif [[ -L "$PLUGIN_LINK" && "$(readlink "$PLUGIN_LINK" 2>/dev/null || true)" == "$REPO_DIR" ]]; then
+    plugin_op="unlink"
   fi
 
-  if have claude && ! installed_plugins >/dev/null; then
-    printf 'Could not list Claude plugins; plugin changes are skipped this run.\n' >&2
-  elif have claude; then
-    claude_plugins="$(plugin_changes "$USE_CLAUDE")"
-  elif [[ "$USE_CLAUDE" == 1 ]]; then
-    printf 'claude not found; Claude plugin changes are skipped until it is installed.\n'
-  fi
-  if [[ "$USE_ANTIGRAVITY" == 1 ]] && ! have agy; then
-    printf 'agy not found; install Antigravity CLI for cross-reviews.\n'
-  fi
+  legacy="$(legacy_links)"
 
   printf '\nPlan for %s:\n' "$version"
   if [[ "$(readlink "$BIN_LINK" 2>/dev/null || true)" != "$REPO_DIR/menvctl" ]]; then
     printf '  link   ~/.local/bin/menvctl\n'
   fi
-  [[ "$USE_CLAUDE" == 1 && "$DO_RULES" == 1 ]] && printf '  link   ~/.claude/CLAUDE.md\n'
-  while read -r line; do [[ -n "$line" ]] && printf '  %s Claude skill %s\n' "${line%% *}" "${line#* }"; done <<<"$claude_changes"
-  print_plugin_plan "$claude_plugins"
-  while read -r line; do [[ -n "$line" ]] && printf '  %s Antigravity skill %s\n' "${line%% *}" "${line#* }"; done <<<"$antigravity_changes"
-  [[ "$codex_rules" == 1 ]] && printf '  - Codex rules link ~/.codex/AGENTS.md\n'
-  skill_warnings
-  [[ -n "$settings_merged" ]] && printf '  ~ merge ~/.claude/settings.json\n'
+  if [[ "$plugin_op" == link ]]; then
+    printf '  link   ~/.gemini/config/plugins/%s\n' "$PLUGIN_NAME"
+  elif [[ "$plugin_op" == unlink ]]; then
+    printf '  - plugin link ~/.gemini/config/plugins/%s\n' "$PLUGIN_NAME"
+  fi
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && printf '  - legacy link %s\n' "${line/#$HOME/~}"
+  done <<<"$legacy"
   if [[ "$DO_NOTICE" == 1 ]] && ! grep -qxF "$NOTICE_LINE" "$ZSHRC" 2>/dev/null; then
     printf '  + update notice in ~/.zshrc\n'
   elif [[ "$DO_NOTICE" != 1 ]] && grep -qxF "$NOTICE_LINE" "$ZSHRC" 2>/dev/null; then
@@ -1115,21 +730,16 @@ apply() {
     *) printf 'Add ~/.local/bin to PATH to run menvctl from anywhere.\n' ;;
   esac
 
-  if [[ "$USE_CLAUDE" == 1 ]]; then
-    printf '\n== Claude Code ==\n'
-    [[ "$DO_RULES" == 1 ]] && link_item "$REPO_DIR/claude/CLAUDE.md" "$HOME/.claude/CLAUDE.md"
-    [[ -n "$settings_merged" ]] && write_claude_settings "$settings_merged"
+  if [[ "$DO_PLUGIN" == 1 ]]; then
+    printf '\n== Antigravity Plugin ==\n'
+    link_item "$REPO_DIR" "$PLUGIN_LINK"
+  elif [[ "$plugin_op" == unlink ]]; then
+    rm "$PLUGIN_LINK" && printf 'Unlinked: %s\n' "$PLUGIN_LINK"
   fi
-  apply_skill_changes "$HOME/.claude/skills" "$claude_changes"
-  apply_plugin_changes "$claude_plugins"
 
-  if [[ -n "$antigravity_changes" ]]; then
-    printf '\n== Antigravity ==\n'
-    apply_skill_changes "$HOME/.agents/skills" "$antigravity_changes"
-  fi
-  if [[ "$codex_rules" == 1 ]]; then
-    rm "$HOME/.codex/AGENTS.md" && printf 'Unlinked: %s\n' "$HOME/.codex/AGENTS.md"
-  fi
+  while IFS= read -r line; do
+    [[ -n "$line" && -L "$line" ]] && rm "$line" && printf 'Unlinked legacy: %s\n' "$line"
+  done <<<"$legacy"
 
   if [[ "$DO_NOTICE" == 1 ]] && ! grep -qxF "$NOTICE_LINE" "$ZSHRC" 2>/dev/null; then
     printf '\n%s\n' "$NOTICE_LINE" >>"$ZSHRC"
@@ -1138,23 +748,10 @@ apply() {
     remove_notice
   fi
 
-  # Record what is now installed so the next update knows what to remove.
-  plugins_json="$(jq -n --argjson claude "$(recorded_plugins "$USE_CLAUDE")" '{claude: $claude}')"
-  settings_json="$(state_get .claude_settings)"
-  [[ "$USE_CLAUDE" == 1 && "$DO_SETTINGS" == 1 ]] && settings_json="$(cat "$SHARED_SETTINGS")"
-  [[ -n "$settings_json" ]] || settings_json='{}'
-
   mkdir -p "$STATE_DIR"
   jq -n --arg version "$version" \
-    --argjson claude "$USE_CLAUDE" --argjson rules "$DO_RULES" \
-    --argjson settings "$DO_SETTINGS" --argjson antigravity "$USE_ANTIGRAVITY" --argjson notice "$DO_NOTICE" \
-    --arg excluded "$(skills_with 0)" \
-    --argjson plugins "$plugins_json" --argjson claude_settings "$settings_json" \
-    '{version: $version,
-      choices: {claude: $claude, rules: $rules, settings: $settings, antigravity: $antigravity, notice: $notice,
-                excluded_skills: ($excluded | split("\n") | map(select(. != "")))},
-      plugins: $plugins, claude_settings: $claude_settings}' >"$STATE_FILE.tmp"
-  # Replaced only once complete, so a failure above never leaves an empty state.
+    --argjson plugin "$DO_PLUGIN" --argjson notice "$DO_NOTICE" \
+    '{version: $version, choices: {plugin: $plugin, notice: $notice}}' >"$STATE_FILE.tmp"
   mv "$STATE_FILE.tmp" "$STATE_FILE"
 
   printf '\nInstalled %s.\n' "$version"

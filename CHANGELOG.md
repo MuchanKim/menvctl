@@ -6,6 +6,46 @@ and releases are `vX.Y.Z` tags.
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-27
+
+### Added
+
+- Native Antigravity plugin layout at the repository root (`plugin.json`,
+  `rules/AGENTS.md`, `agents/code-reviewer.md`, `hooks.json`,
+  `scripts/guard-git-push.sh`, and unified `skills/`), installed via a single
+  symlink at `~/.gemini/config/plugins/menvctl`.
+- Independent read-only review subagent (`agents/code-reviewer.md`,
+  `tools: [read_file]`) with a 6-dimension evaluation rubric, objective input
+  package policy, and two-tier model routing (`Gemini Neon (High)` by default,
+  escalated to `Gemini Neon (XHigh)` for concurrency, persistence/migrations,
+  security/permissions/signing, or core architecture/state-machine changes).
+- `PreToolUse` safety hook (`hooks.json` + `scripts/guard-git-push.sh`)
+  blocking force pushes (`-f`, `--force`, `--force-with-lease`, `--mirror`,
+  `+refspec`) and direct pushes to `main`/`master`.
+- Skill `blast-radius`: downstream impact analysis beyond surface grep,
+  leveraging the `research` subagent and real code/test execution to prove
+  safety.
+- Repository-local `AGENTS.md` for the pre-release CHANGELOG workflow.
+
+### Changed
+
+- `result-brief`: upgraded from `/tmp` browser-opened HTML (`brief.css`) to a
+  standalone Antigravity HTML artifact (`brief.html`) using native semantic
+  theme tokens (`assets/brief-style.css`) and delegating review to the
+  `code-reviewer` subagent.
+- `review-change`: aligned with the 6-dimension rubric, objective `scratch/`
+  input package, and `High`/`XHigh` model tiering.
+- `menvctl` CLI: simplified to manage the unified Antigravity plugin symlink,
+  shell update notice, `capture` from `~/.agents/skills` and
+  `~/.gemini/config/skills`, `release` changelog generation from git diff, and
+  automatic cleanup of legacy v1 symlinks pointing into this repo.
+
+### Removed
+
+- Claude Code configuration, settings merge, plugin CLI management, and
+  `packages.json` (`claude/`, `packages.json`). The previous Claude Code setup
+  remains restorable from tag `v1.10.0`.
+
 ## [1.10.0] - 2026-12-18
 
 ### Changed

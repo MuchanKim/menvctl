@@ -1,0 +1,7 @@
+{
+  "name": "menvctl",
+  "displayName": "menvctl Dev Workflow",
+  "version": "2.0.0",
+  "description": "Personal Antigravity development workflow: global rules, Swift/macOS/UI skills, blast-radius analysis, isolated read-only code reviewer, HTML result briefs, and git push safety hook.",
+  "repository": "https://github.com/MuchanKim/menvctl"
+}
